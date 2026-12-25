@@ -1,7 +1,8 @@
 'use strict';
 
 /* GATHER - database access.
-   Production / Vercel: Postgres through `pg` using DATABASE_URL (or POSTGRES_URL).
+   Production / Vercel: Postgres through `pg` using DATABASE_URL, SUPABASE_DB_URL,
+   POSTGRES_URL or POSTGRES_PRISMA_URL (Supabase, Neon, Vercel Postgres, plain Postgres).
    Local dev and tests without a database URL: real Postgres semantics in-process through PGlite.
    Both expose the same tiny adapter: query(text, params), transaction(fn), exec(sql). */
 
@@ -26,9 +27,10 @@ function pgSsl(url) {
   return { rejectUnauthorized: false };
 }
 
-function wrapPgPool(pool) {
+function wrapPgPool(pool, provider) {
   const db = {
     kind: 'postgres',
+    provider: provider || 'postgres',
     query: function (text, params) { return pool.query(text, params); },
     exec: function (sql) { return pool.query(sql); },
     transaction: async function (fn) {
@@ -55,6 +57,12 @@ function wrapPgPool(pool) {
 }
 
 async function createPgDb(url) {
+  const problem = config.databaseUrlProblem(url);
+  if (problem) throw new HttpError(503, 'db_not_configured', problem);
+  const target = config.databaseTarget(url);
+  if (target.direct) {
+    console.warn('[gather:db] Supabase direct host db.*.supabase.co is IPv6-only by default; on IPv4-only/serverless hosts use the Supabase pooler connection string (*.pooler.supabase.com).');
+  }
   let Pool;
   try { ({ Pool } = require('pg')); } catch (e) {
     throw new HttpError(503, 'db_not_configured', 'The Postgres driver is not installed.');
@@ -67,7 +75,7 @@ async function createPgDb(url) {
     connectionTimeoutMillis: 10000
   });
   pool.on('error', function (err) { console.error('[gather:db] idle client error:', err.message); });
-  return wrapPgPool(pool);
+  return wrapPgPool(pool, target.provider);
 }
 
 async function createPgliteDb() {
@@ -80,6 +88,7 @@ async function createPgliteDb() {
   await pg.waitReady;
   const db = {
     kind: 'pglite',
+    provider: 'pglite',
     query: function (text, params) { return pg.query(text, params); },
     exec: function (sql) { return pg.exec(sql); },
     transaction: function (fn) {

@@ -26,6 +26,8 @@ test('health check reports the database and email mode', async function () {
   const res = await anon.get('/api/health');
   assert.equal(res.status, 200);
   assert.equal(res.json.ok, true);
+  assert.equal(res.json.database, 'pglite-local');
+  assert.equal(res.json.databaseProvider, 'pglite');
   assert.equal(res.json.email, 'capture');
 });
 

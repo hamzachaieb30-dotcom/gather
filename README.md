@@ -6,7 +6,7 @@ Round 8 turned the static prototype into a full-stack app:
 
 - **Static frontend** at the project root (`index.html`, `assets/`) - no build step.
 - **One Node API** (`api/index.js` -> `api/_server/app.js`) that runs both as a Vercel Function and inside the local dev server.
-- **Postgres** for accounts, sessions, games, places and email-request records. Local development without a database URL uses an embedded Postgres (PGlite) that behaves the same way.
+- **Postgres (including Supabase)** for accounts, sessions, games, places and email-request records. Local development without a database connection string uses an embedded Postgres (PGlite) that behaves the same way. Supabase URLs are detected explicitly: see [Using Supabase](#using-supabase).
 - **Server-side email notifications** through [Resend](https://resend.com). Every request is stored first, then delivered, then marked `sent`, `captured` or `failed`. The API key never reaches the browser.
 
 > **No sample games and no fake accounts are shipped.** A fresh database shows the empty state ("No games on the board yet") until someone registers and publishes a game.
@@ -17,25 +17,25 @@ Round 8 turned the static prototype into a full-stack app:
 
 | Path | Purpose |
 | --- | --- |
-| `index.html` | Page markup: intro film, hero, sports accordion, weekly games shell, how it works, host form, organizer builder, footer, login/registration dialog, event sheet. Loads `assets/boot.js`, `assets/i18n.js`, `assets/app.js`. |
-| `assets/styles.css` | Design tokens, layout, responsive breakpoints, RTL, 3D motion layer and all Round 8 styles (event states, auth dialog tabs/roles, edit mode, owner tools, toast, etc.). |
-| `assets/app.js` | Whole frontend: API client, live schedule from `/api/events`, auth dialog (log in / create account), join menu, waitlist, event sheet with owner tools, demo chats, organizer builder (create/edit/cancel), host email form, language switch, motion layer. |
+| `index.html` | Page markup: intro film, hero (with the decorative GridMotion tile wall), sports accordion, weekly games shell, how it works, host form, organizer builder, footer, login/registration dialog, event sheet. Loads `assets/boot.js`, `assets/i18n.js`, `assets/app.js`. |
+| `assets/styles.css` | Design tokens, layout, responsive breakpoints, RTL, hero tile-wall / GridMotion styles, 3D motion layer and all Round 8 styles (event states, auth dialog tabs/roles, edit mode, owner tools, toast, etc.). |
+| `assets/app.js` | Whole frontend: API client, live schedule from `/api/events`, auth dialog (log in / create account), join menu, waitlist, event sheet with owner tools, demo chats, organizer builder (create/edit/cancel), host email form, language switch, motion layer, and the hero GridMotion tile-wall animation. |
 | `assets/i18n.js` | EN / FR / AR dictionaries (`window.I18N`). On first visit the page follows the browser language when it is French or Arabic, otherwise English; the chosen language is kept in `localStorage` under `gather-lang`. |
 | `assets/boot.js` | Tiny external script that adds the `js` class to `<html>` so the CSP can stay `script-src 'self'` with no inline scripts. |
 | `assets/fonts.css`, `assets/*.jpg` | Embedded fonts and Pexels photography (credits at the bottom). |
 | `api/index.js` | Vercel Function entry point: exports the Node `(req, res)` handler. |
 | `api/_server/app.js` | API router: auth, events, join/waitlist, email request, health. |
-| `api/_server/config.js` | Environment-driven settings (database URL chain, email mode, limits, moderator list). |
-| `api/_server/db.js` | Database handle: Postgres through `pg` when `DATABASE_URL` (or fallback) is set; PGlite locally; 503 `db_not_configured` in a deployed runtime without a database URL. |
+| `api/_server/config.js` | Environment-driven settings (database URL chain including `SUPABASE_DB_URL`, Supabase provider detection and URL validation, email mode, limits, moderator list). |
+| `api/_server/db.js` | Database handle: Postgres through `pg` when `DATABASE_URL` / `SUPABASE_DB_URL` / `POSTGRES_URL` / `POSTGRES_PRISMA_URL` is set (reports `provider: "supabase"` for Supabase hosts); PGlite locally; 503 `db_not_configured` in a deployed runtime without a database URL. |
 | `api/_server/auth.js` | scrypt password hashing, hashed session tokens, cookie helpers, `requireAuth`. |
 | `api/_server/events.js` | Shared events service: list, get, create, update, delete, join (transaction with row lock), waitlist, leave. |
 | `api/_server/email.js` | Notification builder, capture mode, Resend delivery, request audit rows. |
 | `api/_server/http.js`, `validate.js`, `rate.js`, `migrations.js` | JSON responses/errors, body limit, same-origin check, field validation, in-memory rate limits, SQL migration runner. |
 | `db/migrations/001_init.sql` | Initial schema: `users`, `sessions`, `events`, `event_participants`, `email_requests`. |
 | `scripts/dev-server.js` | Local server: static files + `/api/*` through the same handler Vercel uses. Blocks private paths, adds CSP/security headers. |
-| `scripts/migrate.js` | `npm run db:migrate` - applies `db/migrations/*.sql` to the database in `DATABASE_URL`. |
+| `scripts/migrate.js` | `npm run db:migrate` - applies `db/migrations/*.sql` to the database in `DATABASE_URL` / `SUPABASE_DB_URL` / `POSTGRES_URL` / `POSTGRES_PRISMA_URL`. |
 | `scripts/load-env.js` | Minimal `.env` loader for local dev and migration (real environment variables always win). |
-| `tests/api.test.js`, `tests/helpers.js` | 20 API tests running against in-memory PGlite and a local mock Resend server. |
+| `tests/api.test.js`, `tests/config.test.js`, `tests/helpers.js` | 26 tests: 20 API tests running against in-memory PGlite and a local mock Resend server, plus 6 Supabase/Postgres configuration tests (no network). |
 | `vercel.json`, `.vercelignore`, `.env.example`, `.gitignore` | Deployment config and environment template. |
 | `gather.html` | Optional single-file offline snapshot of the site (CSS, fonts, scripts and photos inlined). **It has no API**: open it to preview the design; accounts, games and email requests need the server. |
 
@@ -54,19 +54,19 @@ npm run dev
 What happens by default:
 
 - The site and the API are served from the same origin on port `3000` (change with `PORT`).
-- With no `DATABASE_URL`, the API uses **PGlite**, a real Postgres engine compiled to WebAssembly, stored in `.data/pglite/`. Migrations run automatically on first use, so you can register and publish games immediately.
+- With no Postgres connection string (`DATABASE_URL`, `SUPABASE_DB_URL`, `POSTGRES_URL` or `POSTGRES_PRISMA_URL`), the API uses **PGlite**, a real Postgres engine compiled to WebAssembly, stored in `.data/pglite/`. Migrations run automatically on first use, so you can register and publish games immediately.
 - With no `RESEND_API_KEY`, email requests run in **capture mode**: the request is stored in `email_requests` (status `captured`), the full notification is written to the in-process outbox and logged as `[gather:email] captured notification <id>`. **No real email leaves the machine.**
 - Emails listed in `MODERATOR_EMAILS` become moderators when they register. Everyone else can only be `member` or `host`.
 
 Useful commands:
 
 ```bash
-npm test              # 20 API tests (in-memory PGlite, mock Resend, no network)
-npm run db:migrate    # apply db/migrations/*.sql to DATABASE_URL (needs .env or env vars)
+npm test              # 26 tests (in-memory PGlite, mock Resend, Supabase config; no network)
+npm run db:migrate    # apply db/migrations/*.sql to SUPABASE_DB_URL / DATABASE_URL (needs .env or env vars)
 npm run dev           # start server on PORT (default 3000)
 ```
 
-To try the real Postgres driver or the Resend transport locally, copy `.env.example` to `.env` and fill in values; the dev server loads `.env` automatically.
+To connect the site to a real **Supabase** database locally or in production, see [Using Supabase](#using-supabase). To try the real Postgres driver or the Resend transport locally, copy `.env.example` to `.env` and fill in values; the dev server loads `.env` automatically.
 
 ### Test with two accounts in two browser windows
 
@@ -83,8 +83,9 @@ All variables are **server-side only**. Never copy any of them into `index.html`
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `DATABASE_URL` | (none) | Postgres connection string. Use the **pooled** URL on serverless (for example Neon's `-pooler` host on port 6543, Vercel Marketplace Postgres pooled URL, or Supabase pooler). `POSTGRES_URL` and `POSTGRES_PRISMA_URL` are accepted as fallbacks. |
-| `PGSSL` | auto | Force TLS: `require` or `disable`. Auto-detection: TLS is used for any non-local host unless the URL says `sslmode=disable`, and always when `PGSSL=require`. |
+| `DATABASE_URL` | (none) | Highest-priority Postgres connection string. Use the **pooled** URL on serverless (for example Neon's `-pooler` host, Vercel Marketplace Postgres pooled URL, or Supabase pooler). |
+| `SUPABASE_DB_URL` | (none) | Supabase Postgres connection string (the `postgresql://...` string from Supabase Connect, normally the pooler on port 6543 or 5432). Read right after `DATABASE_URL`. `POSTGRES_URL` and `POSTGRES_PRISMA_URL` (set by the Vercel Supabase integration) are accepted as further fallbacks. Precedence: `DATABASE_URL` -> `SUPABASE_DB_URL` -> `POSTGRES_URL` -> `POSTGRES_PRISMA_URL`. |
+| `PGSSL` | auto | Force TLS: `require` or `disable`. Auto-detection: TLS is used for any non-local host (including Supabase) unless the URL says `sslmode=disable`, and always when `PGSSL=require`. |
 | `PGLITE_DATA_DIR` | `.data/pglite` | Local PGlite directory when no database URL is set. `memory://` gives a throw-away in-memory database. Ignored when a database URL is set. |
 | `RESEND_API_KEY` | (none) | Resend API key. When set (and `EMAIL_TRANSPORT` is not `capture`), notifications are sent through Resend. When missing: local dev/test captures them; a **deployed runtime** (Vercel or `NODE_ENV=production`) answers `503 email_not_configured`. |
 | `EMAIL_FROM` | `GATHER <onboarding@resend.dev>` | Sender shown on notification emails. For real mail, use an address on a domain verified in Resend. |
@@ -137,10 +138,42 @@ Schema in `db/migrations/001_init.sql`:
 | `event_participants` | Primary key `(event_id, user_id)`, `seats` 0-12, `status` `joined|waitlist`, timestamps. Waitlist rows use `seats = 0`. |
 | `email_requests` | Audit trail: kind, requester email, optional user id, `details` JSONB, `status` `pending|sent|captured|failed`, provider, provider id, error, timestamps. |
 
+### Using Supabase
+
+The API talks to Supabase through its Postgres connection string (server-side only). No Supabase anon/service key, no Supabase JS client and no browser database access are needed. Supabase hosts (`*.supabase.co` and `*.pooler.supabase.com`) are recognised automatically, and `/api/health` reports `"databaseProvider":"supabase"`.
+
+1. **Create a Supabase project** at <https://supabase.com> and open **Connect** (top bar) -> **Connection string** -> **Postgres**.
+2. **Copy a pooler connection string**, not the direct host:
+   - **Transaction pooler** (port `6543`): recommended for the Vercel Function / serverless traffic.
+   - **Session pooler** (port `5432`): also works and is a safe fallback.
+   - The direct `db.<project-ref>.supabase.co` host is IPv6-only by default and often unreachable from IPv4-only networks and Vercel. The API logs a warning when it detects that host; locally it may work if your network supports IPv6.
+3. **Replace the password placeholder** with your database password and **URL-encode special characters** (`@` -> `%40`, `#` -> `%23`, `/` -> `%2F`, and so on). The URL looks like `postgresql://postgres.<project-ref>:<encoded-password>@aws-0-<region>.pooler.supabase.com:6543/postgres`. SSL is enabled automatically.
+4. **Set it locally** in `.env` (copy `.env.example` first), leaving `DATABASE_URL` empty:
+
+   ```dotenv
+   SUPABASE_DB_URL=postgresql://postgres.<project-ref>:<encoded-password>@aws-0-<region>.pooler.supabase.com:6543/postgres
+   ```
+
+   Alternatively set `DATABASE_URL` to the same value; it takes precedence. On Vercel, adding Supabase through the Marketplace integration also works without copying anything: the app picks up its `POSTGRES_URL` (or `POSTGRES_PRISMA_URL`) automatically.
+5. **Create the tables** with `npm run db:migrate` (or paste `db/migrations/001_init.sql` into the Supabase SQL Editor).
+6. **Start locally** with `npm run dev` and open <http://localhost:3000/api/health>. A successful Supabase connection answers:
+
+   ```json
+   { "ok": true, "database": "postgres", "databaseProvider": "supabase", "email": "capture" }
+   ```
+
+7. **For production on Vercel**, add `SUPABASE_DB_URL` (or `DATABASE_URL`) in Project -> Settings -> Environment Variables for Production/Preview, then redeploy. The password and connection string stay in server environment variables; they are never sent to the browser.
+
+Notes:
+
+- The API enforces its own auth, validation and ownership rules (see sections 7-8). It connects as the Supabase database user; if you later expose tables through Supabase's auto-generated REST API, enable Row Level Security there separately, because this server-side connection does not depend on RLS.
+- `SUPABASE_URL` (the `https://<ref>.supabase.co` project URL) is intentionally not accepted as a database URL. Using it by mistake returns a clear `db_not_configured` message telling you to copy the Postgres connection string.
+- On serverless, the `pg` pool is capped at 3 connections and uses the pooler; prepared statement names are not used, so PgBouncer transaction pooling on port 6543 works.
+
 Migrations:
 
 ```bash
-# with DATABASE_URL in .env or the environment
+# with SUPABASE_DB_URL or DATABASE_URL in .env or the environment
 npm run db:migrate
 ```
 
@@ -167,8 +200,8 @@ The repository is already configured for Vercel (`vercel.json`):
 
 ### Step by step
 
-1. **Create a Postgres database.** Any of these works: Neon, Vercel Marketplace Postgres (Neon/Supabase and similar), Supabase, or any Postgres 13+. Copy the **pooled** connection string (serverless functions open short-lived connections; the driver pool is capped at 3).
-2. **Apply the schema.** From your machine with the production `DATABASE_URL` set (locally in `.env` or inline):
+1. **Create a Postgres database.** Any of these works: Supabase, Neon, Vercel Marketplace Postgres, or any Postgres 13+. Copy the **pooled** connection string (serverless functions open short-lived connections; the driver pool is capped at 3). For Supabase, follow [Using Supabase](#using-supabase) above so you use the pooler host rather than the IPv6-only direct host.
+2. **Apply the schema.** From your machine with the production connection string set as `SUPABASE_DB_URL` or `DATABASE_URL` (locally in `.env` or inline):
 
    ```bash
    npm install
@@ -181,7 +214,7 @@ The repository is already configured for Vercel (`vercel.json`):
 
    | Name | Value |
    | --- | --- |
-   | `DATABASE_URL` | pooled Postgres connection string |
+   | `SUPABASE_DB_URL` or `DATABASE_URL` | pooled Postgres connection string (for Supabase use the pooler URL) |
    | `RESEND_API_KEY` | Resend API key (secret) |
    | `EMAIL_FROM` | verified sender, e.g. `GATHER <hello@yourdomain>` |
    | `NOTIFY_EMAILS` | optional; defaults to the two cofounder Gmail inboxes |
@@ -192,7 +225,7 @@ The repository is already configured for Vercel (`vercel.json`):
    Do not add `EMAIL_TRANSPORT=capture` in production unless you deliberately want to suppress real email. Do not add `PGLITE_DATA_DIR`; without a database URL the deployed API answers `503 db_not_configured` on purpose.
 5. **Redeploy** after adding variables (Vercel only exposes new env vars to new deployments).
 6. **Smoke-test the deployment:**
-   - `GET https://<your-app>/api/health` -> `{"ok":true,"database":"postgres","email":"configured"}` (with all variables set). `email` is `not_configured` when `RESEND_API_KEY` is missing; `database` is `postgres` when `DATABASE_URL` is in use.
+   - `GET https://<your-app>/api/health` -> `{"ok":true,"database":"postgres","databaseProvider":"supabase","email":"configured"}` (with a Supabase URL and all variables set). `databaseProvider` is `supabase` for Supabase hosts and `postgres` for other Postgres providers. `email` is `not_configured` when `RESEND_API_KEY` is missing; `database` is `postgres` when a Postgres URL is in use.
    - `GET https://<your-app>/api/events` -> `{"events":[],"stats":{"games":0,"players":0}}` on a fresh database.
    - Register an account in the browser, publish a game, check it appears in an incognito window, join it, edit it, cancel it.
    - Submitting the host form and confirming the message arrives in both inboxes and the `email_requests` row is `sent`.
@@ -224,7 +257,7 @@ State-changing requests (`POST`, `PATCH`, `DELETE`) must:
 
 | Method & path | Auth | Body / notes | Success | Main errors |
 | --- | --- | --- | --- | --- |
-| `GET /api/health` | none | - | `200 {ok:true, database:"postgres"|"pglite-local", email:"configured"|"capture"|"not_configured"}` | `503 db_not_configured` |
+| `GET /api/health` | none | - | `200 {ok:true, database:"postgres"|"pglite-local", databaseProvider:"supabase"|"postgres"|"pglite", email:"configured"|"capture"|"not_configured"}` | `503 db_not_configured` |
 | `POST /api/auth/register` | none | `{name (2-60), email, password (8-200), role?: "member"|"host"}`. `role` defaults to `member`. `moderator` is rejected. An email in `MODERATOR_EMAILS` becomes moderator automatically. | `201 {user:{id,name,email,role,createdAt}}` + session cookie | `400 validation` (`fields`), `409 email_taken`, `429 rate_limited`, `403 bad_origin`, `415` |
 | `POST /api/auth/login` | none | `{email, password}` (email is case-insensitive) | `200 {user}` + session cookie | `400 validation`, `401 invalid_credentials`, `429 rate_limited` |
 | `POST /api/auth/logout` | optional | `{}` | `200 {ok:true}` + cookie cleared; session row deleted | `403`, `415` |
@@ -279,13 +312,13 @@ Event object (as returned by the API and consumed by the frontend):
 
 - **Schedule comes from the server.** `GET /api/events` fills `#list`; there are no hard-coded games. Distinct states are shown in `#evState`: loading spinner, error with **Try again** (`#evRetry`), empty board ("No games on the board yet" + *Host the first game*), and empty filter ("No Running games yet" + *Show all sports*). Counters (`#evCount`, `#statGames`, `#statPlayers`) are live.
 - **Auto-refresh:** the board refreshes silently every 20 seconds while the tab is visible, and immediately on `focus`, `visibilitychange` and `online`. Updated cards pulse briefly; removed games disappear; an open sheet re-renders or closes if its game is gone. Your own in-flight action is never overwritten mid-request.
-- **Accounts dialog (`#loginModal`):** "Log in" / "Create account" tabs, role choice (Member / Host; Moderator disabled), inline field validation, a banner for wrong credentials / duplicate email / offline / rate limit, and a personalised "You're in, <first name>" done view with a link to *This week*. After sign-in the header button becomes the user's avatar chip (initials + first name); pressing it opens the account dialog with a friendly summary, the role hint and a Log out button. Footer links open the dialog on the right role/mode (Host log in, Log in, Create account, Moderator log in).
+- **Accounts dialog (`#loginModal`):** "Log in" / "Create account" tabs, role choice (Member / Host; Moderator disabled), inline field validation, a banner for wrong credentials / duplicate email / offline / rate limit, and a personalised "You're in, <first name>" done view with a link to *This week*. On short desktop windows the form column scrolls inside the card with a visible thin scrollbar, so the password field, submit button and fine print are never cropped; the close button and art panel stay put. After sign-in the header button becomes the user's avatar chip (initials + first name); pressing it opens the account dialog with a friendly summary, the role hint and a Log out button. Footer links open the dialog on the right role/mode (Host log in, Log in, Create account, Moderator log in).
 - **Event cards:** title, description, organizer/place line, day badge, time, places bar, party-size **Join** menu ("Just me - 1 place" up to places left, max 12 shown), "You're in" / "On the waitlist" toggle behaviour, joined-seat pill ("You're in - N"), owner badge ("YOUR GAME"), **Edit** chip for owners, and the Details / Chat with host / Join event chat / Open event chat action links. Signed-out visitors who press Join are sent to the login dialog with an explanation.
 - **Event sheet (`#evSheet`):** facts (Host, Where, Places, Your place), About this event, and a "Demo chat" note in chat modes. Owners additionally see a "You host this game" block with **Edit** and **Cancel game**; Cancel needs a second confirming tap within 4 seconds ("Tap again to cancel") and shows an inline error if the request fails. After a successful cancel the sheet closes, the card disappears, a bottom-centre toast (`#evFlash`) announces "Game cancelled. It has been removed from the board for everyone.", and the board refreshes. The sheet is a focus-trapped dialog with `Esc` to close; chat logs are `role="log"` live regions; language switches re-render it in place.
 - **Organizer builder (`#evForm`):** publish a game in any sport (datalist suggestions plus custom names create extra filter chips), with client-side validation that mirrors the server. While signed out, a lock note explains you need an account and a submit attempt shows a banner with an inline **Log in** action (which opens the dialog on the Host role without losing your draft). When signed in as an owner, pressing **Edit** on a card fills the builder, switches the button to **Save changes**, reveals **Cancel edit**, scrolls to the builder and focuses the title. Saving updates the card and shows "Your Tennis game was updated. See it in This week" with a link back; failures (e.g. `limit_reached`, `not_owner`, `event_not_found`, network) show clear translated messages in `#orgMsg` and keep your input.
 - **Host form (`#form`):** asks only for an email, posts to `/api/email-request`, and shows Sending / success / error states in `#thanks` (class `thanks is-pending` / `thanks` / `thanks err`). Errors are translated per cause: missing server config, provider failure, rate limit, offline. The button is always re-enabled after a failure.
 - **Languages:** EN / FR / AR with `dir="rtl"` for Arabic. Round 8 strings (auth dialog, sheet owner tools, cancel toast, builder edit mode, errors) exist in all three dictionaries. User-generated content (game title, description, about text, chat bubbles) uses `dir="auto"` so Latin titles stay readable inside RTL layouts.
-- **Motion and accessibility:** unchanged Round 6/7 behaviour - intro film with Skip button, `prefers-reduced-motion` disables intro, reveals, parallax, tilt and animations (including the toast), touch devices skip hover-only effects, `inert` background behind dialogs, focus return, 44 px touch targets, visible focus rings, `@media print` keeps content visible.
+- **Motion and accessibility:** Round 6/7 3D motion layer plus the restored hero background: a decorative "GridMotion" wall of six tilted rows of photos (reused from the page's existing images) and copy tiles drifts behind the wordmark, shaded by a paper wash so the hero stays readable. The pointer adds a spotlight/parallax nudge, the loop pauses when the hero scrolls out of view, and tile labels follow EN / FR / AR with RTL alignment. It is `aria-hidden`, `pointer-events:none` and uses no game data. `prefers-reduced-motion` disables the intro film, reveals, parallax, tilt, the tile wall and animations (including the toast); touch devices skip hover-only effects; dialogs keep `inert` background, focus return, 44 px touch targets, visible focus rings, and `@media print` keeps content visible while hiding the tile wall.
 - **Small extras:** footer link "Create account" (`data-open-mode="signup"`), Round 8 CSS lives in its own block in `assets/styles.css` before the responsive section; `.field .err` is the field-error rule (a bare `.err` rule is reserved for the host-form error state and toast).
 
 Text and structure editing: `data-i18n="key"` / `data-i18n-attr="attr:key"` with matching entries in the `en`, `fr`, `ar` blocks of `assets/i18n.js`; colours, radii, shadows and fonts in the `:root` block of `assets/styles.css`; intro timing in `SHOT_LEN`, `MORPH_DUR`, `REVEAL_DUR` in `assets/app.js`. Display = Big Shoulders (Arabic: Kufi), body = Figtree (Arabic: Naskh Sans), all embedded in `assets/fonts.css`. Icons are inline SVG symbols in `index.html`.
@@ -299,9 +332,9 @@ Text and structure editing: `data-i18n="key"` / `data-i18n-attr="attr:key"` with
 
 ## 10. What has been verified - and what has not
 
-### Automated tests: 20 / 20 passing
+### Automated tests: 26 / 26 passing
 
-`npm test` (or `node --test tests/api.test.js`) uses an in-memory PGlite database, a local mock Resend HTTP server, and `NODE_ENV=production` for the unconfigured-email case. No network or external credentials are required. Covered:
+`npm test` (or `node --test tests/`) uses an in-memory PGlite database, a local mock Resend HTTP server, and `NODE_ENV=production` for the unconfigured-email case. No network or external credentials are required. Covered:
 
 - health check and email/database mode reporting;
 - a fresh database starts with zero sample games;
@@ -311,7 +344,8 @@ Text and structure editing: `data-i18n="key"` / `data-i18n-attr="attr:key"` with
 - join with seats, waitlist, leave, seat safety (including concurrent joins), per-owner limit of 12 games;
 - cross-site and non-JSON state-changing requests refused;
 - email request in capture mode (both cofounders addressed, requester address in subject/text/HTML, stored row), signed-in request recording the account and escaping HTML, Resend transport (mock provider: URL, Bearer key, from/to/reply_to, provider rejection -> 502 without leaking the key), deployed runtime without key -> 503;
-- logout destroys the session server-side; moderator role only via `MODERATOR_EMAILS`; unknown routes -> 404 JSON and wrong methods -> 405 JSON.
+- logout destroys the session server-side; moderator role only via `MODERATOR_EMAILS`; unknown routes -> 404 JSON and wrong methods -> 405 JSON;
+- Supabase/Postgres configuration: `SUPABASE_DB_URL` and the Vercel Supabase integration fallbacks (`POSTGRES_URL`, `POSTGRES_PRISMA_URL`) resolve in precedence order; Supabase pooler and direct hosts are detected without matching lookalikes; API/project URLs and malformed values are rejected without echoing secrets; TLS is selected for Supabase hosts unless explicitly disabled; `getDb` takes the `pg` path and reports `provider: "supabase"` without exposing the URL; local health reports `databaseProvider: "pglite"`.
 
 ### Browser checks performed locally (headless Chrome against `npm run dev`, PGlite, capture email)
 
@@ -328,14 +362,15 @@ These were exercised end-to-end on the running app and looked right in screensho
 - Host email form: capture mode returned the success message and recorded the request; against an unreachable provider URL (`EMAIL_TIMEOUT_MS=1500`, fake key) the form showed "We could not send your request right now. Please try again in a moment." (the API answered 502 `email_send_failed`) and the button was re-enabled for a retry, which failed the same clear way.
 - Static single-file `gather.html` opened via `file://`: error state + Try again, the retry fails again cleanly, and attempting to register offline shows "We cannot reach the server. Check your connection and try again." with the form re-enabled.
 - Arabic RTL at 1440 px with three cards: `dir=rtl`, zero horizontal overflow, Arabic labels, Latin game titles readable via `dir=auto`, owner badge and Edit chip in Arabic.
-- Mobile 390 x 844: anonymous board, join menu (fits the viewport, zero horizontal overflow), member details sheet and owner sheet (all inside the viewport, 44 px buttons, zero horizontal overflow), create-account dialog (scrollable, all fields reachable).
-- Reduced motion emulation: `prefers-reduced-motion: reduce` matched; cards visible with `animation: none`, `transition: 0s`, no transform, no canvas, intro skipped instantly.
+- Login / create-account dialog at 1280 x 720, 1366 x 768 and 1440 x 900 in EN, FR and AR (RTL): the card never exceeds the viewport; when the form is taller than the card (e.g. create-account at 720-768 px high), the form column (`overflow-y: auto`) scrolls, focusing the submit button scrolls it fully into view, the bottom fine print is reachable, the close button stays fixed, and there is zero horizontal overflow.
+- Mobile 390 x 844: anonymous board, join menu (fits the viewport, zero horizontal overflow), member details sheet and owner sheet (all inside the viewport, 44 px buttons, zero horizontal overflow), login and create-account dialog (scrollable, all fields, button and fine print reachable in EN/FR/AR, zero horizontal overflow).
+- Reduced motion emulation: `prefers-reduced-motion: reduce` matched; cards visible with `animation: none`, `transition: 0s`, no transform, no canvas, intro skipped instantly; the hero tile wall is hidden and not built (no rows/tiles in the DOM, 0 animations), leaving the plain hero as before. In normal motion the hero wall built 6 rows / 144 tiles at 1440 x 1000 (90 tiles at 390 x 844), row transforms advanced each second, pointer spotlight lit tiles, the loop paused with the hero scrolled away and resumed on return, and the page had zero horizontal overflow; EN, AR RTL and mobile screenshots were checked. `gather.html` was also checked when opened via `file://`.
 - Repository scans: `index.html`, `assets/*`, and `gather.html` contain none of the cofounder addresses, env variable names, cookie names, DB URLs or API-key patterns; no token- or connection-string-like values exist anywhere in the project.
 
 ### Not verified in this environment (needs real accounts/credentials)
 
 - **Real Resend delivery** to `hamzachaieb30@gmail.com` and `addedahmed0@gmail.com` - no Resend key was available. Delivery was verified against a local mock Resend server and the failure path against an unreachable endpoint; the capture path stored the request.
-- **Real Postgres** (Neon / Vercel Marketplace / Supabase) connection, TLS negotiation, pooling and `npm run db:migrate` against a hosted database - no database URL was available. All SQL ran against PGlite (Postgres-compatible) and the `pg` driver path was only code-reviewed.
+- **Real Supabase / hosted Postgres connection** - no Supabase project or database URL was available, so an actual Supabase login, TLS handshake, pooler connection and `npm run db:migrate` against a hosted database have not been exercised. What was verified locally: URL resolution/precedence, Supabase pooler/direct host detection, clear invalid-URL handling, TLS selection, and all SQL semantics via PGlite (Postgres-compatible). Provide `SUPABASE_DB_URL` to test the live connection.
 - **Actual Vercel deployment** - no Vercel account/CLI or deployment was used, so `vercel.json` rewrites, static/API routing, function bundling of `api/_server` and header application were not observed live.
 - **Email deliverability** from the default `onboarding@resend.dev` sender to third-party inboxes (Resend requires a verified domain for that; see section 4).
 - **Distributed rate limiting** - the limiter is per process; multi-instance behaviour on Vercel was not tested.

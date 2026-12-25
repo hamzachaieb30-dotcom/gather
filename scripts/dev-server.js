@@ -112,7 +112,7 @@ const server = http.createServer(function (req, res) {
   try {
     const db = require('../api/_server/db');
     const handleDb = await db.getDb();
-    console.log('[gather:dev] database ready:', handleDb.kind);
+    console.log('[gather:dev] database ready:', handleDb.kind + (handleDb.provider && handleDb.provider !== handleDb.kind ? ' (' + handleDb.provider + ')' : ''));
   } catch (err) {
     console.error('[gather:dev] database not ready:', err.message);
   }

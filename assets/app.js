@@ -2524,3 +2524,479 @@
   else boot();
 
 })();
+
+/* ==========================================================================
+   HERO MOTION - adapted from React Bits "GridMotion" (JS + CSS)
+   A full-bleed wall of drifting, spotlighted tiles sitting behind the GATHER
+   hero. Purely decorative: no game data or counts, hidden from assistive
+   tech, paused offscreen, and off for prefers-reduced-motion (including live
+   changes) and print. No dependencies: ResizeObserver + requestAnimationFrame.
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  var root = document.getElementById('gridMotion');
+  if (!root) return;
+
+  var GM_I18N = {
+    en: {
+      brand: 'GATHER', brandSub: 'Msaken · since 2021',
+      week: 'This week', weekSub: 'Games on the board',
+      football: 'Football', footballSub: '5-a-side & Sunday league',
+      free: 'Free', freeSub: 'No membership needed',
+      padel: 'Padel', padelSub: 'Doubles on blue courts',
+      city: 'Msaken', citySub: '14 neighbourhoods',
+      join: 'Find a game', joinSub: 'Pick your sport',
+      running: 'Running', runningSub: 'Olive groves & trails',
+      cycling: 'Cycling', cyclingSub: 'Sunrise coffee rides',
+      basketball: 'Basketball', basketballSub: 'Pick-up games, any evening',
+      show: 'Show up', showSub: 'Come back, again and again',
+      tags: { football: 'Football', padel: 'Padel', basketball: 'Basketball', cycling: 'Cycling', running: 'Running', runners: 'Running', soccer: 'Football', crew: 'Your people' }
+    },
+    fr: {
+      brand: 'GATHER', brandSub: 'Msaken · depuis 2021',
+      week: 'Cette semaine', weekSub: 'Matchs au programme',
+      football: 'Football', footballSub: 'Foot à 5 et championnat du dimanche',
+      free: 'Gratuit', freeSub: 'Sans abonnement',
+      padel: 'Padel', padelSub: 'Doubles sur les courts bleus',
+      city: 'Msaken', citySub: '14 quartiers',
+      join: 'Trouver un match', joinSub: 'Choisissez votre sport',
+      running: 'Course', runningSub: 'Oliveraies et sentiers',
+      cycling: 'Vélo', cyclingSub: 'Sorties vélo au lever du soleil',
+      basketball: 'Basket', basketballSub: 'Basket de quartier, tous les soirs',
+      show: 'Montrez-vous', showSub: 'Revenez, encore et encore',
+      tags: { football: 'Football', padel: 'Padel', basketball: 'Basket', cycling: 'Vélo', running: 'Course', runners: 'Course', soccer: 'Football', crew: 'Votre équipe' }
+    },
+    ar: {
+      brand: 'GATHER', brandSub: 'مساكن · منذ 2021',
+      week: 'هذا الأسبوع', weekSub: 'ألعاب اللوحة',
+      football: 'كرة القدم', footballSub: 'خماسي وأحد عشر ضد أحد عشر',
+      free: 'مجاني', freeSub: 'دون اشتراك',
+      padel: 'البادل', padelSub: 'زوجي على الملاعب الزرقاء',
+      city: 'مساكن', citySub: '14 حيًّا',
+      join: 'ابحث عن لعبة', joinSub: 'اختر رياضتك',
+      running: 'الجري', runningSub: 'بساتين الزيتون والمسارات',
+      cycling: 'الدراجات', cyclingSub: 'جولات القهوة عند الشروق',
+      basketball: 'كرة السلة', basketballSub: 'ألعاب الحي في كل مساء',
+      show: 'احضر', showSub: 'ثم عُد من جديد',
+      tags: { football: 'كرة القدم', padel: 'البادل', basketball: 'كرة السلة', cycling: 'الدراجات', running: 'الجري', runners: 'الجري', soccer: 'كرة القدم', crew: 'رفاقك' }
+    }
+  };
+
+  var INERTIA = [0.42, 0.32, 0.26, 0.22];
+  var PACE = [1, 0.86, 1.12, 0.94];
+  var reduceMq = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+  var reduce = !!(reduceMq && reduceMq.matches);
+  var currentLang = GM_I18N[document.documentElement.lang] ? document.documentElement.lang : 'en';
+
+  var clamp = function (v, min, max) { return Math.min(max, Math.max(min, v)); };
+  var wrap = function (v, total) { return ((v % total) + total) % total; };
+  var smoothstep = function (a, b, v) {
+    var t = clamp((v - a) / (b - a), 0, 1);
+    return t * t * (3 - 2 * t);
+  };
+  var feather = function (side, zone) {
+    var stops = [];
+    for (var i = 0; i <= 12; i++) {
+      var t = i / 12;
+      var alpha = t * t * t * (t * (t * 6 - 15) + 10);
+      stops.push('rgba(0,0,0,' + alpha.toFixed(4) + ') ' + (t * zone).toFixed(2) + '%');
+    }
+    var mirrored = stops.map(function (_, k) {
+      var u = (12 - k) / 12;
+      var a = u * u * u * (u * (u * 6 - 15) + 10);
+      return 'rgba(0,0,0,' + a.toFixed(4) + ') ' + (100 - u * zone).toFixed(2) + '%';
+    });
+    return 'linear-gradient(' + side + ', ' + stops.join(', ') + ', ' + mirrored.join(', ') + ')';
+  };
+
+  /* Reuse the photos already on the page (no duplicate payload, no new files). */
+  var PHOTOS = {};
+  function photo(key, selectors, pos) {
+    for (var i = 0; i < selectors.length; i++) {
+      var el = document.querySelector(selectors[i]);
+      if (!el) continue;
+      var src = el.getAttribute('src') || el.currentSrc || el.src || '';
+      if (src) { PHOTOS[key] = { src: src, pos: pos }; return; }
+    }
+  }
+  photo('football', ['.sport[data-sport="football"] .sport-bg'], '50% 42%');
+  photo('padel', ['.sport[data-sport="padel"] .sport-bg'], '50% 40%');
+  photo('basketball', ['.pill-scene .t3 img', '.shot-basketball img'], '50% 42%');
+  photo('cycling', ['.sport[data-sport="cycling"] .sport-bg', '.o-cycle img'], '50% 52%');
+  photo('running', ['.sport[data-sport="running"] .sport-bg'], '50% 40%');
+  photo('runners', ['.pill-scene .t4 img', '.o-run img'], '50% 52%');
+  photo('soccer', ['.shot-soccer img', '.sport[data-sport="football"] .sport-bg'], '50% 58%');
+  photo('crew', ['.login-art img'], '50% 38%');
+
+  function getSettings(width) {
+    var touch = window.matchMedia ? window.matchMedia('(hover: none)').matches : false;
+    var small = width < 640;
+    return {
+      rows: 6,
+      aspectRatio: small ? 1.2 : 1.28,
+      gap: small ? 10 : 14,
+      radius: small ? 16 : 20,
+      angle: -10,
+      tilt: small ? 4 : 6,
+      speed: touch ? 11 : 15,
+      direction: 'alternate',
+      parallax: small ? 0.35 : 0.55,
+      spotlight: 0.85,
+      dim: touch ? 0.4 : 0.55,
+      fade: small ? 0.12 : 0.18,
+      grayscale: false
+    };
+  }
+
+  function computeLayout(width, height, s) {
+    var turn = s.angle * Math.PI / 180;
+    var lean = s.tilt * Math.PI / 180;
+    var cos = Math.abs(Math.cos(turn));
+    var sin = Math.abs(Math.sin(turn));
+    var planeHeight = ((width * sin + height * cos) / Math.max(0.3, Math.cos(lean))) * 1.12;
+    var planeWidth = (width * cos + height * sin) * (1 + Math.sin(lean) * 0.9) * 1.12;
+    var tileHeight = Math.max(16, (planeHeight - s.gap * (s.rows - 1)) / s.rows);
+    var tileWidth = tileHeight * s.aspectRatio;
+    var step = tileWidth + s.gap;
+    var perRow = Math.ceil(planeWidth / step) + 1;
+    var period = perRow * step;
+    return {
+      planeWidth: planeWidth,
+      planeHeight: planeHeight,
+      tileWidth: tileWidth,
+      tileHeight: tileHeight,
+      step: step,
+      perRow: perRow,
+      period: period,
+      copies: Math.ceil(planeWidth / period) + 2,
+      top: (planeHeight - s.rows * tileHeight - (s.rows - 1) * s.gap) / 2,
+      perspective: Math.max(width, height) * 1.5
+    };
+  }
+
+  function tileList() {
+    var items = [];
+    function addPhoto(key) {
+      var p = PHOTOS[key];
+      if (p) items.push({ kind: 'image', key: key, src: p.src, pos: p.pos });
+    }
+    function addType(tone, wordKey, subKey, extra) {
+      items.push({ kind: 'type', tone: tone, wordKey: wordKey, subKey: subKey, extra: extra || '' });
+    }
+    addPhoto('football');
+    addType('ink', 'brand', 'brandSub', 'gm-type--brand');
+    addPhoto('padel');
+    addType('sun', 'week', 'weekSub');
+    addPhoto('basketball');
+    addType('paper', 'football', 'footballSub');
+    addPhoto('cycling');
+    addType('cobalt', 'free', 'freeSub');
+    addPhoto('running');
+    addType('paper2', 'padel', 'padelSub');
+    addPhoto('runners');
+    addType('red', 'running', 'runningSub');
+    addType('olive', 'city', 'citySub');
+    addPhoto('soccer');
+    addType('blue-soft', 'cycling', 'cyclingSub');
+    addPhoto('crew');
+    addType('terra', 'join', 'joinSub');
+    addType('paper', 'show', 'showSub');
+    return items;
+  }
+
+  function copyFor(key) {
+    var d = GM_I18N[currentLang] || GM_I18N.en;
+    return d[key] != null ? d[key] : (GM_I18N.en[key] || '');
+  }
+
+  function makeTile(item) {
+    var el = document.createElement('div');
+    el.className = 'grid-motion__tile';
+    if (item.kind === 'image') {
+      el.classList.add('gm-photo');
+      var img = document.createElement('img');
+      img.src = item.src;
+      img.alt = '';
+      img.draggable = false;
+      img.decoding = 'async';
+      img.style.objectPosition = item.pos || '50% 50%';
+      el.appendChild(img);
+      var tag = document.createElement('span');
+      tag.className = 'gm-photo__tag';
+      tag.setAttribute('data-gm-tag', item.key);
+      tag.textContent = copyFor('tags')[item.key] || '';
+      el.appendChild(tag);
+    } else {
+      el.classList.add('gm-type', 'gm-type--' + item.tone);
+      if (item.extra) el.classList.add(item.extra);
+      var word = document.createElement('span');
+      word.className = 'gm-word';
+      word.setAttribute('data-gm-word', item.wordKey);
+      word.textContent = copyFor(item.wordKey);
+      el.appendChild(word);
+      var sub = document.createElement('span');
+      sub.className = 'gm-sub';
+      sub.setAttribute('data-gm-sub', item.subKey);
+      sub.textContent = copyFor(item.subKey);
+      el.appendChild(sub);
+    }
+    return el;
+  }
+
+  function applyGmLang(l) {
+    currentLang = GM_I18N[l] ? l : 'en';
+    var all = root.querySelectorAll('[data-gm-word]');
+    for (var i = 0; i < all.length; i++) all[i].textContent = copyFor(all[i].getAttribute('data-gm-word'));
+    var subs = root.querySelectorAll('[data-gm-sub]');
+    for (var j = 0; j < subs.length; j++) subs[j].textContent = copyFor(subs[j].getAttribute('data-gm-sub'));
+    var tags = root.querySelectorAll('[data-gm-tag]');
+    var tagMap = copyFor('tags');
+    for (var k = 0; k < tags.length; k++) tags[k].textContent = tagMap[tags[k].getAttribute('data-gm-tag')] || '';
+  }
+
+  /* ------------------------------ state ------------------------------ */
+  var state = {
+    w: 0, h: 0, settings: null, layout: null, plane: null,
+    rows: [], tiles: [], spots: [], written: [], offsets: [], shifts: [],
+    intro: 0, visible: true, raf: 0, last: 0,
+    pointer: { x: 0, y: 0, active: false }, io: null
+  };
+
+  function build() {
+    if (!state.w || !state.h) return;
+    var s = getSettings(state.w);
+    var layout = computeLayout(state.w, state.h, s);
+    state.settings = s;
+    state.offsets = [];
+    state.shifts = [];
+
+    root.style.setProperty('--gm-tile', '#f7f5ef');
+    root.style.setProperty('--gm-text', '#0a0b0c');
+    root.style.setProperty('--gm-radius', s.radius + 'px');
+    root.style.setProperty('--gm-dim', s.dim);
+    root.style.perspective = s.tilt > 0 ? layout.perspective + 'px' : '';
+    root.classList.toggle('grid-motion--gray', !!s.grayscale);
+
+    var mask = s.fade > 0
+      ? feather('to right', s.fade * 34) + ', ' + feather('to bottom', s.fade * 44)
+      : '';
+    if (mask) {
+      root.style.setProperty('mask-image', mask);
+      root.style.setProperty('-webkit-mask-image', mask);
+      root.style.setProperty('mask-composite', 'intersect');
+      root.style.setProperty('-webkit-mask-composite', 'source-in');
+    } else {
+      root.style.removeProperty('mask-image');
+      root.style.removeProperty('-webkit-mask-image');
+      root.style.removeProperty('mask-composite');
+      root.style.removeProperty('-webkit-mask-composite');
+    }
+
+    var plane = document.createElement('div');
+    plane.className = 'grid-motion__plane';
+    plane.style.width = layout.planeWidth + 'px';
+    plane.style.height = layout.planeHeight + 'px';
+    plane.style.transform = 'translate(-50%, -50%) rotateX(' + s.tilt + 'deg) rotateZ(' + s.angle + 'deg)';
+    plane.style.setProperty('--gm-gap', s.gap + 'px');
+    plane.style.setProperty('--gm-tile-w', layout.tileWidth + 'px');
+    plane.style.setProperty('--gm-tile-h', layout.tileHeight + 'px');
+    plane.style.setProperty('--gm-font', clamp(layout.tileHeight * 0.12, 12, 32) + 'px');
+    plane.style.opacity = state.intro >= 1 ? '1' : '0';
+
+    var items = tileList();
+    var rowEls = [];
+    var tileEls = [];
+    var spots = [];
+    var written = [];
+
+    if (items.length) {
+      for (var r = 0; r < s.rows; r++) {
+        var row = document.createElement('div');
+        row.className = 'grid-motion__row';
+        row.style.top = (layout.top + r * (layout.tileHeight + s.gap)) + 'px';
+        var seq = [];
+        for (var j = 0; j < layout.perRow; j++) seq.push(items[(r * layout.perRow + j) % items.length]);
+        var list = [];
+        var total = layout.copies * layout.perRow;
+        for (var k = 0; k < total; k++) {
+          var tile = makeTile(seq[k % layout.perRow]);
+          row.appendChild(tile);
+          list.push(tile);
+        }
+        plane.appendChild(row);
+        rowEls.push(row);
+        tileEls.push(list);
+        spots.push(new Float32Array(total));
+        written.push(new Float32Array(total));
+      }
+    }
+
+    root.textContent = '';
+    root.appendChild(plane);
+    state.plane = plane;
+    state.layout = layout;
+    state.rows = rowEls;
+    state.tiles = tileEls;
+    state.spots = spots;
+    state.written = written;
+  }
+
+  function ensureLoop() {
+    if (state.raf || reduce || !state.settings) return;
+    state.last = performance.now();
+    state.raf = window.requestAnimationFrame(frame);
+  }
+
+  function frame(now) {
+    state.raf = 0;
+    if (reduce) return;
+    var s = state.settings;
+    var layout = state.layout;
+    var plane = state.plane;
+    if (!s || !layout || !plane) return;
+
+    var dt = Math.min(0.05, Math.max(0.001, (now - state.last) / 1000));
+    state.last = now;
+
+    if (state.intro < 1) {
+      state.intro = Math.min(1, state.intro + dt / 0.9);
+      plane.style.opacity = String(1 - Math.pow(1 - state.intro, 3));
+    }
+
+    var rect = root.getBoundingClientRect();
+    var scale = rect.width ? root.clientWidth / rect.width : 1;
+    var halfWidth = root.clientWidth / 2 || 1;
+    var halfHeight = root.clientHeight / 2 || 1;
+    var px = (state.pointer.x - rect.left) * scale - halfWidth;
+    var py = (state.pointer.y - rect.top) * scale - halfHeight;
+    var inside = state.pointer.active && Math.abs(px) <= halfWidth && Math.abs(py) <= halfHeight;
+    var lean = s.tilt * Math.PI / 180;
+    var turn = s.angle * Math.PI / 180;
+    var depth = layout.perspective;
+    var flatY = py;
+    var flatX = px;
+    if (lean > 0.0001) {
+      flatY = (py * depth) / (depth * Math.cos(lean) + py * Math.sin(lean));
+      flatX = (px * (depth - flatY * Math.sin(lean))) / depth;
+    }
+    var planeX = flatX * Math.cos(turn) + flatY * Math.sin(turn);
+    var planeY = -flatX * Math.sin(turn) + flatY * Math.cos(turn);
+    var nudge = state.pointer.active ? clamp(px / halfWidth, -1, 1) : 0;
+    var reach = (0.6 + 2.2 * s.spotlight) * Math.max(layout.tileWidth, layout.tileHeight);
+    var settle = 1 - Math.exp(-dt / 0.22);
+
+    for (var r = 0; r < state.rows.length; r++) {
+      var row = state.rows[r];
+      var drift = s.direction === 'left' ? -1 : s.direction === 'right' ? 1 : (r % 2 ? 1 : -1);
+      if (state.offsets[r] === undefined) {
+        state.offsets[r] = r * layout.step * 0.37;
+        state.shifts[r] = 0;
+      }
+      state.offsets[r] += s.speed * drift * PACE[r % PACE.length] * dt;
+      var target = s.parallax * layout.tileWidth * 1.2 * nudge * (r % 2 ? -1 : 1);
+      state.shifts[r] += (target - state.shifts[r]) * (1 - Math.exp(-dt / INERTIA[r % INERTIA.length]));
+      var rowX = -layout.period + wrap(state.offsets[r] + state.shifts[r], layout.period);
+      row.style.transform = 'translate3d(' + rowX.toFixed(2) + 'px, 0, 0)';
+
+      var rowY = layout.top + r * (layout.tileHeight + s.gap) + layout.tileHeight / 2 - layout.planeHeight / 2;
+      var left = rowX - layout.planeWidth / 2 + layout.tileWidth / 2;
+      var list = state.tiles[r];
+      var values = state.spots[r];
+      var marks = state.written[r];
+      for (var k = 0; k < list.length; k++) {
+        var wanted = 0;
+        if (inside && s.spotlight > 0) {
+          var distance = Math.hypot(left + k * layout.step - planeX, rowY - planeY) / reach;
+          wanted = 1 - smoothstep(0.25, 1, distance);
+        }
+        values[k] += (wanted - values[k]) * settle;
+        if (Math.abs(values[k] - marks[k]) > 0.004 || (wanted === 0 && values[k] < 0.004 && marks[k] !== 0)) {
+          marks[k] = values[k] < 0.004 ? 0 : values[k];
+          list[k].style.setProperty('--spot', marks[k].toFixed(3));
+        }
+      }
+    }
+
+    if (state.visible) state.raf = window.requestAnimationFrame(frame);
+  }
+
+  function readSize() {
+    var w = Math.round(root.clientWidth);
+    var h = Math.round(root.clientHeight);
+    /* hidden (reduced motion, display:none ancestor): nothing to lay out */
+    if (!w || !h) { state.w = 0; state.h = 0; return; }
+    if (w === state.w && h === state.h) return;
+    state.w = w;
+    state.h = h;
+    build();
+    ensureLoop();
+  }
+
+  /* Layout observer */
+  if ('ResizeObserver' in window) {
+    new ResizeObserver(readSize).observe(root);
+  } else {
+    window.addEventListener('resize', readSize);
+  }
+
+  /* Pointer spotlight + parallax */
+  var onMove = function (e) {
+    state.pointer.x = e.clientX;
+    state.pointer.y = e.clientY;
+    state.pointer.active = !reduce;
+  };
+  var onUp = function (e) { if (e.pointerType === 'touch') state.pointer.active = false; };
+  var onLeave = function () { state.pointer.active = false; };
+  window.addEventListener('pointermove', onMove, { passive: true });
+  window.addEventListener('pointerdown', onMove, { passive: true });
+  window.addEventListener('pointerup', onUp);
+  window.addEventListener('blur', onLeave);
+  document.documentElement.addEventListener('pointerleave', onLeave);
+
+  /* Pause the loop when the hero leaves the viewport */
+  if ('IntersectionObserver' in window) {
+    state.io = new IntersectionObserver(function (entries) {
+      state.visible = entries.some(function (entry) { return entry.isIntersecting; });
+      if (state.visible) ensureLoop();
+    });
+    state.io.observe(root);
+  }
+
+  /* Respect live reduced-motion changes: stop and clear animations when
+     reduced motion turns on; rebuild/restart if it turns off again. */
+  if (reduceMq) {
+    var onReduceChange = function (e) {
+      reduce = !!e.matches;
+      if (reduce) {
+        state.pointer.active = false;
+        if (state.raf) { window.cancelAnimationFrame(state.raf); state.raf = 0; }
+        state.intro = 1;
+        if (state.plane) state.plane.style.opacity = '1';
+      } else {
+        state.intro = 1;
+        readSize();
+        ensureLoop();
+      }
+    };
+    if (reduceMq.addEventListener) reduceMq.addEventListener('change', onReduceChange);
+    else if (reduceMq.addListener) reduceMq.addListener(onReduceChange);
+  }
+
+  /* Keep tile copy in sync with the page language switcher */
+  if (window.MutationObserver) {
+    new MutationObserver(function () {
+      var l = document.documentElement.lang || 'en';
+      if (l !== currentLang) applyGmLang(l);
+    }).observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+  }
+
+  function init() {
+    if (reduce) { state.intro = 1; return; }
+    state.intro = 0;
+    readSize();
+    applyGmLang(currentLang);
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+})();

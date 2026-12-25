@@ -41,6 +41,7 @@ route('GET', '/health', async function (ctx) {
   sendJson(ctx.res, 200, {
     ok: true,
     database: ctx.db.kind === 'postgres' ? 'postgres' : 'pglite-local',
+    databaseProvider: ctx.db.provider || (ctx.db.kind === 'postgres' ? 'postgres' : 'pglite'),
     email: cfg.mode === 'unconfigured' ? 'not_configured' : (cfg.mode === 'capture' ? 'capture' : 'configured')
   });
 });

@@ -445,7 +445,7 @@ p.lead,.sec-head>p{font:400 clamp(18px,1.65vw,25px)/1.4 var(--f-body);color:var(
 .modal{position:fixed;inset:0;z-index:90;display:grid;place-items:center;padding:clamp(12px,3vw,36px);visibility:hidden;opacity:0;transition:opacity .3s ease,visibility 0s linear .35s}
 .modal.open{visibility:visible;opacity:1;transition:opacity .3s ease,visibility 0s}
 .modal-backdrop{position:absolute;inset:0;background:rgba(12,14,10,.62);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
-.login{--role:#2447e8;--role-soft:#e5e9ff;position:relative;display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);width:min(1040px,100%);max-height:calc(100svh - 2*clamp(12px,3vw,36px));overflow:hidden;border-radius:clamp(24px,2.6vw,36px);background:var(--paper);box-shadow:0 60px 120px -40px rgba(0,0,0,.7),inset 0 0 0 1px rgba(255,255,255,.5);transform:translateY(22px) scale(.97);transition:transform .5s var(--ease)}
+.login{--role:#2447e8;--role-soft:#e5e9ff;--login-max-h:calc(100svh - 2*clamp(12px,3vw,36px));position:relative;display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);width:min(1040px,100%);max-height:var(--login-max-h);overflow:hidden;border-radius:clamp(24px,2.6vw,36px);background:var(--paper);box-shadow:0 60px 120px -40px rgba(0,0,0,.7),inset 0 0 0 1px rgba(255,255,255,.5);transform:translateY(22px) scale(.97);transition:transform .5s var(--ease)}
 .modal.open .login{transform:none}
 .login:focus{outline:none}
 .login[hidden],.login-done[hidden]{display:none!important}
@@ -460,7 +460,11 @@ p.lead,.sec-head>p{font:400 clamp(18px,1.65vw,25px)/1.4 var(--f-body);color:var(
 .login-art-quote{font:400 clamp(1.2rem,1.7vw,1.65rem)/1.32 var(--f-body);color:#fff;text-shadow:0 4px 20px rgba(0,0,0,.45)}
 [lang=ar] .login-art-quote{font-style:normal;line-height:1.55}
 .login-art-by{font-size:.78rem;font-weight:600;letter-spacing:.03em;color:rgba(255,255,255,.8)}
-.login-main{position:relative;padding:clamp(24px,3.4vw,46px);overflow-y:auto;overscroll-behavior:contain}
+.login-main{position:relative;min-height:0;max-height:var(--login-max-h);padding:clamp(24px,3.4vw,46px);overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:rgba(17,20,14,.32) transparent}
+.login-main::-webkit-scrollbar{width:10px}
+.login-main::-webkit-scrollbar-track{background:transparent}
+.login-main::-webkit-scrollbar-thumb{border:3px solid transparent;border-radius:999px;background:rgba(17,20,14,.3);background-clip:content-box}
+.login-main::-webkit-scrollbar-thumb:hover{background:rgba(17,20,14,.48);background-clip:content-box}
 .login-x{position:absolute;top:14px;inset-inline-end:14px;z-index:5;width:42px;height:42px;border-radius:50%;display:grid;place-items:center;background:rgba(17,20,14,.06);color:var(--ink);transition:background .25s,transform .35s var(--ease)}
 .login-x:hover{background:rgba(17,20,14,.12);transform:rotate(90deg)}
 .login-x svg{width:18px;height:18px}
@@ -765,7 +769,7 @@ p.lead,.sec-head>p{font:400 clamp(18px,1.65vw,25px)/1.4 var(--f-body);color:var(
 }
 @media (max-width:520px){
   .modal{align-items:end;padding:0}
-  .login{width:100%;max-height:94svh;border-radius:26px 26px 0 0}
+  .login{width:100%;--login-max-h:94svh;max-height:var(--login-max-h);border-radius:26px 26px 0 0}
   .login-art{display:none}
   .login-main{padding:26px 20px 26px}
   .roles{grid-template-columns:1fr}
@@ -788,6 +792,96 @@ p.lead,.sec-head>p{font:400 clamp(18px,1.65vw,25px)/1.4 var(--f-body);color:var(
   .btn-login{padding:0 12px;gap:6px}
   .btn-login #loginBtnText{max-width:8ch}
   .lang-in-panel .lang button{padding:0 6px}
+}
+
+/* ============================================================
+   HERO MOTION — adapted from React Bits "GridMotion" (JS + CSS)
+   A full-bleed tilted wall of drifting tiles, sitting behind the
+   hero. Decorative only: aria-hidden, pointer-events:none, and
+   hidden for reduced motion / print. The tile wall is built by the
+   HERO MOTION block at the end of app.js.
+   ============================================================ */
+.hero-motion{
+  position:absolute; inset:0; z-index:-2; overflow:hidden; pointer-events:none;
+  background:var(--paper); isolation:isolate;
+}
+.hero-motion .grid-motion{
+  position:absolute; inset:0; width:100%; height:100%; overflow:hidden; isolation:isolate;
+}
+.hero-motion__wash{
+  position:absolute; inset:0; z-index:2; pointer-events:none;
+  background:
+    radial-gradient(62% 62% at 50% 46%,rgba(247,245,239,.87) 0%,rgba(247,245,239,.71) 30%,rgba(247,245,239,.38) 58%,rgba(247,245,239,.06) 86%,rgba(247,245,239,0) 100%),
+    linear-gradient(180deg,rgba(247,245,239,.68) 0%,rgba(247,245,239,.32) 15%,rgba(247,245,239,.02) 36%,rgba(247,245,239,.02) 58%,rgba(247,245,239,.5) 88%,rgba(247,245,239,.8) 100%);
+}
+/* --- GridMotion core --- */
+.grid-motion__plane{position:absolute; top:50%; left:50%; opacity:0}
+.grid-motion__row{position:absolute; left:0; display:flex; gap:var(--gm-gap); will-change:transform}
+.grid-motion__tile{
+  position:relative; display:flex; flex:none; align-items:center; justify-content:center;
+  width:var(--gm-tile-w); height:var(--gm-tile-h); overflow:hidden;
+  border-radius:var(--gm-radius); background:var(--gm-tile); color:var(--gm-text);
+  font-size:var(--gm-font); line-height:1.2; text-align:center;
+  opacity:calc(1 - var(--gm-dim) * (1 - var(--spot,0)));
+  --gm-border:rgba(10,11,12,.1);
+}
+.grid-motion__tile::after{
+  content:""; position:absolute; inset:0; z-index:4; border-radius:inherit;
+  box-shadow:inset 0 0 0 1px var(--gm-border); pointer-events:none;
+}
+.grid-motion--gray .grid-motion__tile{filter:grayscale(calc(1 - var(--spot,0)))}
+.grid-motion__tile img{
+  display:block; width:100%; height:100%; object-fit:cover; pointer-events:none; user-select:none;
+  -webkit-user-drag:none;
+}
+/* --- GATHER tiles --- */
+.grid-motion__tile.gm-photo{background:#d9d6cc; --gm-border:rgba(255,255,255,.28)}
+.gm-photo::before{
+  content:""; position:absolute; inset:0; z-index:1; pointer-events:none;
+  background:linear-gradient(180deg,rgba(10,11,12,0) 40%,rgba(10,11,12,.42) 100%);
+}
+.gm-photo__tag{
+  position:absolute; z-index:2; inset-inline-start:.8em; bottom:.75em;
+  display:inline-flex; align-items:center; gap:.55em; max-width:calc(100% - 1.6em);
+  padding:.56em .85em .5em; border-radius:999px;
+  background:rgba(10,11,12,.62); color:#fff;
+  font-family:var(--f-body); font-weight:700; font-size:max(9px,.5em); line-height:1;
+  letter-spacing:.14em; text-transform:uppercase; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  -webkit-backdrop-filter:blur(8px); backdrop-filter:blur(8px);
+}
+.gm-photo__tag::before{content:""; width:.55em; height:.55em; border-radius:50%; background:var(--sun); flex:none}
+.grid-motion__tile.gm-type{
+  flex-direction:column; align-items:flex-start; justify-content:flex-end; gap:.42em;
+  padding:1.05em 1.15em; text-align:left; --gm-border:rgba(10,11,12,.1);
+}
+.gm-word{
+  display:block; font-family:var(--f-display); font-weight:800; font-size:1.55em; line-height:.84;
+  letter-spacing:.004em; text-transform:uppercase;
+}
+.gm-type--brand .gm-word{font-size:1.9em; letter-spacing:.018em; line-height:.8}
+.gm-sub{
+  display:block; max-width:17em; font-family:var(--f-body); font-weight:700; font-size:max(9px,.5em);
+  line-height:1.35; letter-spacing:.15em; text-transform:uppercase; opacity:.78;
+}
+.gm-type--paper{background:#fbfaf5; color:var(--ink); --gm-border:rgba(10,11,12,.13)}
+.gm-type--paper2{background:var(--olive-soft); color:var(--ink); --gm-border:rgba(85,99,58,.2)}
+.gm-type--ink{background:var(--ink); color:var(--paper); --gm-border:rgba(255,255,255,.16)}
+.gm-type--cobalt{background:var(--blue); color:#fff; --gm-border:rgba(255,255,255,.24)}
+.gm-type--blue-soft{background:var(--blue-soft); color:var(--blue-deep); --gm-border:rgba(36,71,232,.2)}
+.gm-type--olive{background:var(--olive); color:#f7f8f2; --gm-border:rgba(255,255,255,.18)}
+.gm-type--sun{background:var(--sun); color:#1d1605; --gm-border:rgba(10,11,12,.12)}
+.gm-type--terra{background:var(--terra); color:#25110a; --gm-border:rgba(10,11,12,.12)}
+.gm-type--red{background:#b32636; color:#fff; --gm-border:rgba(255,255,255,.22)}
+html[lang="ar"] .grid-motion__tile.gm-type{direction:rtl; text-align:right; align-items:flex-end}
+html[lang="ar"] .gm-word{letter-spacing:0; line-height:1.08; font-weight:800}
+html[lang="ar"] .gm-sub{letter-spacing:0; font-size:max(10px,.54em); line-height:1.5}
+html[lang="ar"] .gm-photo__tag{letter-spacing:0; font-size:max(10px,.56em)}
+@media (max-width:720px){
+  .hero-motion__wash{
+    background:
+      radial-gradient(78% 54% at 50% 46%,rgba(247,245,239,.9) 0%,rgba(247,245,239,.78) 38%,rgba(247,245,239,.44) 68%,rgba(247,245,239,.04) 100%),
+      linear-gradient(180deg,rgba(247,245,239,.74) 0%,rgba(247,245,239,.3) 13%,rgba(247,245,239,.02) 30%,rgba(247,245,239,.04) 56%,rgba(247,245,239,.68) 88%,rgba(247,245,239,.86) 100%);
+  }
 }
 
 /* ============================================================
@@ -909,7 +1003,7 @@ p.lead,.sec-head>p{font:400 clamp(18px,1.65vw,25px)/1.4 var(--f-body);color:var(
 
 /* --- print: never hide revealed content on paper --- */
 @media print{
-  .ambient{display:none}
+  .ambient,.hero-motion{display:none!important}
   .rv,.rv-card{opacity:1!important;transform:none!important;translate:none!important;scale:none!important}
   .sports-grid,.ev-list,.sec-head h2,.sec-head>p,.how h2,.how-head>p,.how .step-n,.how .steps .ico,.host h2,.host>div:last-child,.sport-num,.ev .when .ico,.foot-brand .mark,.foot-cols{translate:none!important}
 }
@@ -924,5 +1018,6 @@ p.lead,.sec-head>p{font:400 clamp(18px,1.65vw,25px)/1.4 var(--f-body);color:var(
   .rv,.rv-card,.steps li,.ev,.sport,.builder,.login,.evsheet{opacity:1!important;transform:none!important;translate:none!important;scale:none!important}
   .how::before,.how::after,.host-sec::before,.host-sec::after{transform:none!important}
   .sports-grid,.ev-list,.sec-head h2,.sec-head>p,.how h2,.how-head>p,.how .step-n,.how .steps .ico,.host h2,.host>div:last-child,.sport-num,.ev .when .ico,.foot-brand .mark,.foot-cols,.pill{translate:none!important}
-  .ambient,.nav::after,.ev::after,.steps li::after,.builder::after,.sport::after{display:none!important}
+  .ambient,.hero-motion,.nav::after,.ev::after,.steps li::after,.builder::after,.sport::after{display:none!important}
+  .grid-motion__row{will-change:auto}
 }

@@ -9,8 +9,43 @@ function env(name) {
   return v === undefined || v === null ? '' : String(v).trim();
 }
 
+/* Postgres connection string. Explicit DATABASE_URL wins; SUPABASE_DB_URL and the
+   variables injected by the Vercel Supabase integration (POSTGRES_URL,
+   POSTGRES_PRISMA_URL) are accepted as fallbacks. */
 function databaseUrl() {
-  return env('DATABASE_URL') || env('POSTGRES_URL') || env('POSTGRES_PRISMA_URL') || '';
+  return env('DATABASE_URL') || env('SUPABASE_DB_URL') || env('POSTGRES_URL') || env('POSTGRES_PRISMA_URL') || '';
+}
+
+/* Human-safe description of a Postgres URL without parsing credentials into logs. */
+function databaseTarget(url) {
+  const value = url === undefined ? databaseUrl() : String(url || '').trim();
+  if (!value) return { provider: 'none', pooler: false, direct: false };
+  let parsed;
+  try { parsed = new URL(value); } catch (e) { return { provider: 'invalid', pooler: false, direct: false }; }
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    return { provider: 'invalid', pooler: false, direct: false };
+  }
+  const host = parsed.hostname.toLowerCase();
+  const pooler = host === 'pooler.supabase.com' || host.endsWith('.pooler.supabase.com');
+  const direct = /^db\.[a-z0-9-]+\.supabase\.co$/.test(host);
+  const supabase = pooler || direct || host === 'supabase.co' || host.endsWith('.supabase.co');
+  return { provider: supabase ? 'supabase' : 'postgres', pooler: pooler, direct: direct };
+}
+
+/* Returns a short, secret-free error message when a connection string is unusable. */
+function databaseUrlProblem(url) {
+  const value = String(url || '').trim();
+  if (!value) return 'The database connection string is missing.';
+  let parsed;
+  try { parsed = new URL(value); } catch (e) { return 'The database connection string is not a valid postgres:// URL.'; }
+  if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    return 'That is a Supabase API URL, not a Postgres connection string. Copy the Postgres connection string (postgresql://...) from Supabase Connect.';
+  }
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    return 'The database connection string must start with postgres:// or postgresql://.';
+  }
+  if (!parsed.hostname) return 'The database connection string is missing a host.';
+  return '';
 }
 
 function isVercel() {
@@ -68,6 +103,8 @@ module.exports = {
   DEFAULT_NOTIFY_EMAILS: DEFAULT_NOTIFY_EMAILS,
   env: env,
   databaseUrl: databaseUrl,
+  databaseTarget: databaseTarget,
+  databaseUrlProblem: databaseUrlProblem,
   isVercel: isVercel,
   isDeployedRuntime: isDeployedRuntime,
   notifyEmails: notifyEmails,
