@@ -1,0 +1,14 @@
+.git/
+node_modules/
+.data/
+.env
+.env.*
+*.log
+tests/
+db/
+scripts/
+assets.rar
+Default Project.rar
+gather.html
+BRIEF.md
+design-system-output.txt
