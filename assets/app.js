@@ -7,7 +7,7 @@
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
   var I18N = window.I18N || { en: {} };
   var lang = 'en';
-  var state = { role: 'member', user: null, emailSent: '', shot: 0, introDone: false };
+  var state = { role: 'member', user: null, shot: 0, introDone: false, authMode: 'login', loginPending: false, loginNotice: '' };
 
   function t(key, vars) {
     var s = (I18N[lang] && I18N[lang][key] != null) ? I18N[lang][key] : (I18N.en[key] != null ? I18N.en[key] : key);
@@ -34,23 +34,92 @@
   }
 
   /* ============================================================
-     EVENTS — sample games + organizer-created games (any sport)
+     API CLIENT + LIVE EVENTS
+     Every match is read from and written to the shared server database
+     (/api/events). Nothing here is hard-coded and nothing is stored in
+     localStorage except the clearly-labelled demo chats.
      ============================================================ */
-  var items = [];
   var listEl = $('list');
+  var evStateEl = $('evState');
   var filterEl = document.querySelector('.filters');
-  var CUSTOM_KEY = 'gather-custom-events';
+  var items = [];
   var MAX_CUSTOM = 12;
   var CHAT_KEY = 'gather-chats';
-  var STATIC_META = [
-    { x: 'e1x', h: 'eh1', p: 'pl1' },
-    { x: 'e2x', h: 'eh2', p: 'pl2' },
-    { x: 'e3x', h: 'eh3', p: 'pl3' },
-    { x: 'e4x', h: 'eh4', p: 'pl4' },
-    { x: 'e5x', h: 'eh5', p: 'pl5' }
-  ];
-  var staticIdx = 0;
+  var evState = { loading: true, error: false, loadedOnce: false, filter: 'all' };
+  /* one-line confirmation toast (fixed above the page) for actions whose card disappears, e.g. cancel */
+  var evFlashEl = $('evFlash');
+  var evFlashState = { key: '', vars: null, isErr: false, timer: 0 };
+  function paintEvFlash() {
+    if (!evFlashEl) return;
+    if (!evFlashState.key) { evFlashEl.hidden = true; evFlashEl.textContent = ''; return; }
+    evFlashEl.hidden = false;
+    evFlashEl.classList.toggle('err', !!evFlashState.isErr);
+    evFlashEl.textContent = t(evFlashState.key, evFlashState.vars || undefined);
+  }
+  function flashEv(key, vars, isErr, ms) {
+    if (!evFlashEl) return;
+    if (evFlashState.timer) { window.clearTimeout(evFlashState.timer); evFlashState.timer = 0; }
+    evFlashState.key = key || '';
+    evFlashState.vars = vars || null;
+    evFlashState.isErr = !!isErr;
+    paintEvFlash();
+    if (evFlashState.key) {
+      evFlashState.timer = window.setTimeout(function () {
+        evFlashState.timer = 0;
+        evFlashState.key = '';
+        paintEvFlash();
+      }, ms || 6000);
+    }
+  }
 
+  function api(method, path, body) {
+    var opts = { method: method, credentials: 'same-origin', headers: { 'Accept': 'application/json' } };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function (res) {
+      return res.text().then(function (txt) {
+        var data = null;
+        try { data = txt ? JSON.parse(txt) : null; } catch (e) { data = null; }
+        if (res.ok && data) return data;
+        var info = data && data.error ? data.error : {};
+        var err = new Error(info.message || ('HTTP ' + res.status));
+        err.status = res.status;
+        err.code = info.code || ('http_' + res.status);
+        err.fields = info.fields || null;
+        err.retryAfter = info.retryAfter;
+        throw err;
+      });
+    }, function () {
+      var err = new Error('network');
+      err.status = 0;
+      err.code = 'network';
+      throw err;
+    });
+  }
+
+  /* maps server error codes to user-facing translation keys */
+  function errKey(err) {
+    var c = err && err.code;
+    if (c === 'invalid_credentials') return 'login.errCred';
+    if (c === 'email_taken') return 'login.errTaken';
+    if (c === 'not_enough_spots') return 'cardErrSpots';
+    if (c === 'already_joined' || c === 'already_waitlisted') return 'cardErrAlready';
+    if (c === 'not_owner') return 'cardErrOwner';
+    if (c === 'event_not_found') return 'cardErrGone';
+    if (c === 'limit_reached') return 'orgErrCount';
+    if (c === 'email_not_configured') return 'hostErrConfig';
+    if (c === 'email_send_failed') return 'hostErrSend';
+    if (c === 'rate_limited') return 'errRate';
+    if (c === 'network') return 'errNetwork';
+    if (c === 'auth_required' || c === 'login_required') return 'cardErrAuth';
+    return 'errGeneric';
+  }
+  function errText(err) { return t(errKey(err)); }
+  function isAuthErr(err) { return !!(err && (err.code === 'auth_required' || err.status === 401)); }
+
+  /* ---------- demo chats (explicitly browser-local, see chatFine) ---------- */
   function loadChats() {
     try {
       var o = JSON.parse(load(CHAT_KEY) || '{}');
@@ -60,7 +129,7 @@
   var chats = loadChats();
   function saveChats() { store(CHAT_KEY, JSON.stringify(chats)); }
   function chatFor(li, mode, create) {
-    var eid = li.dataset.eid;
+    var eid = li._ev ? li._ev.id : li.dataset.eid;
     if (!eid) return null;
     var c = chats[eid];
     if (!c) { if (!create) return null; c = chats[eid] = {}; }
@@ -70,52 +139,96 @@
     return ch;
   }
 
-  /* ascii slug for a sport name ("Basket Ball" -> "basket-ball"); non-latin names get a stable hash key */
-  function sportKey(name) {
-    var raw = String(name || '').trim();
-    var base = raw.toLowerCase();
-    if (base.normalize) base = base.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    base = base.replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
-    if (base === 'all') base = 'sport-all';
-    if (base) return base;
-    var h = 0;
-    for (var i = 0; i < raw.length; i++) h = ((h << 5) - h + raw.charCodeAt(i)) | 0;
-    return 'sport-' + Math.abs(h).toString(36);
+  function liById(id) {
+    for (var i = 0; i < items.length; i++) if (items[i]._ev && items[i]._ev.id === id) return items[i];
+    return null;
   }
+  function seatsOf(li) { return (li && li._ev && li._ev.mine && +li._ev.mine.joinedSeats) || 0; }
+  function isWaitOf(li) { return !!(li && li._ev && li._ev.mine && li._ev.mine.waitlisted); }
+  function isJoined(li) { return seatsOf(li) > 0; }
+  function isMine(li) { return !!(li && li._ev && li._ev.isMine); }
 
+  /* ---------- painting one card ---------- */
   function paintCopy(li) {
     var e = li._ev;
     if (!e) return;
-    var day = li.querySelector('.day');
-    if (day) day.textContent = t('d' + (e.day + 1));
+    var when = li.querySelector('.when-text');
+    if (when) {
+      var day = when.querySelector('.day');
+      if (day) day.textContent = t('d' + ((+e.day || 0) + 1));
+      var timeEl = when.querySelector('small');
+      if (timeEl) timeEl.textContent = e.time || '';
+    }
     var title = li.querySelector('.ev-title');
     if (title) title.textContent = e.title;
     var desc = li.querySelector('.ev-desc');
     if (desc) { desc.textContent = e.desc || ''; desc.hidden = !e.desc; }
     var meta = li.querySelector('.ev-meta');
-    if (meta) meta.textContent = t('organisedBy', { name: e.org }) + (e.place ? ' · ' + e.place : '');
+    if (meta) meta.textContent = t('organisedBy', { name: e.org || '—' }) + (e.place ? ' · ' + e.place : '');
     var badge = li.querySelector('.ev-new');
-    if (badge) badge.textContent = t('evNew');
+    if (badge) {
+      var fresh = false;
+      if (e.createdAt) { var age = Date.now() - Date.parse(e.createdAt); fresh = age >= 0 && age < 48 * 3600 * 1000; }
+      badge.hidden = !fresh;
+      badge.textContent = fresh ? t('evNew') : '';
+    }
+    var own = li.querySelector('.ev-own');
+    if (own) {
+      own.hidden = !e.isMine;
+      own.textContent = e.isMine ? t('evYours') : '';
+    }
+    paintEvMsg(li);
+  }
+
+  function paintEvMsg(li) {
+    var el = li.querySelector('.ev-msg');
+    if (!el) return;
+    var m = li._msg;
+    if (!m || !m.key) { el.textContent = ''; el.classList.remove('is-err'); return; }
+    el.textContent = t(m.key, m.vars || {});
+    el.classList.toggle('is-err', !!m.err);
+  }
+
+  function setEvMsg(li, key, isErr, vars, autoClearMs) {
+    if (li._msgTimer) { window.clearTimeout(li._msgTimer); li._msgTimer = 0; }
+    li._msg = key ? { key: key, err: !!isErr, vars: vars || null } : null;
+    paintEvMsg(li);
+    if (key && autoClearMs) {
+      li._msgTimer = window.setTimeout(function () {
+        li._msgTimer = 0;
+        if (li._msg && li._msg.key === key) { li._msg = null; paintEvMsg(li); }
+      }, autoClearMs);
+    }
   }
 
   function paint(li) {
-    if (li._ev) paintCopy(li);
-    var cap = +li.dataset.cap, taken = +li.dataset.taken, left = Math.max(0, cap - taken);
-    var full = cap <= +li.dataset.base;
-    var seats = li._seats || 0;
+    var e = li._ev;
+    if (!e) return;
+    paintCopy(li);
+    var cap = +e.cap || 0, taken = Math.min(cap, +e.taken || 0), left = Math.max(0, cap - taken);
+    var seats = seatsOf(li), joined = seats > 0, wait = isWaitOf(li), full = left <= 0;
+    li.dataset.cap = cap;
+    li.dataset.taken = taken;
+    li.dataset.s = e.sportKey || li.dataset.s;
+    li.classList.toggle('is-joined', joined);
+    li.classList.toggle('is-wait', wait);
+    li.classList.toggle('is-full', full && !joined && !wait);
+    li.classList.toggle('is-own', !!e.isMine);
+    li.classList.toggle('is-busy', !!li._busy);
     var spots = li.querySelector('.spots b');
     if (spots) spots.textContent = left > 0 ? t('left', { left: left, cap: cap }) : t('full', { cap: cap });
     var bar = li.querySelector('.bar i');
-    if (bar) bar.style.width = Math.min(100, (taken / cap) * 100) + '%';
+    if (bar) bar.style.width = (cap > 0 ? Math.min(100, (taken / cap) * 100) : 0) + '%';
     var btn = li.querySelector('.join');
-    var on = btn.getAttribute('aria-pressed') === 'true';
-    btn.textContent = on ? t(full ? 'onWait' : 'joined') : t(full ? 'wait' : 'join');
-    li.classList.toggle('is-joined', on && !full);
-    li.classList.toggle('is-wait', on && full);
-    var canPick = !full && !on;
-    btn.setAttribute('aria-haspopup', canPick ? 'true' : 'false');
-    if (!canPick && li._menu && !li._menu.hidden) closeJoinMenu(li, false);
-    paintEvLinks(li, on && !full, seats);
+    if (btn) {
+      btn.disabled = !!li._busy;
+      btn.setAttribute('aria-pressed', String(joined || wait));
+      btn.textContent = joined ? t('joined') : wait ? t('onWait') : full ? t('wait') : t('join');
+      var canPick = !joined && !wait && !full;
+      btn.setAttribute('aria-haspopup', String(canPick));
+      if (!canPick && li._menu && !li._menu.hidden) closeJoinMenu(li, false);
+    }
+    paintEvLinks(li, joined, seats);
   }
 
   function paintEvLinks(li, joined, seats) {
@@ -130,6 +243,11 @@
     };
     setAct(links.querySelector('.ev-act[data-act="details"]'), t('details'));
     setAct(links.querySelector('.ev-act[data-act="host"]'), t('chatHost'));
+    var edit = links.querySelector('.ev-act[data-act="edit"]');
+    if (edit) {
+      edit.hidden = !info.mine;
+      setAct(edit, t('editGame'));
+    }
     var g = links.querySelector('.ev-act[data-act="group"]');
     if (g) {
       var ch = chatFor(li, 'group', false);
@@ -156,24 +274,19 @@
     }
   }
 
-  /* full info for the details sheet + chats (works for sample and custom games) */
   function evInfo(li) {
-    var e = li._ev, sm = li._static || null;
-    var q = function (s) { return li.querySelector(s); };
-    var titleEl = q('.ev-title'), dayEl = q('.when .day'), timeEl = q('.when-text small'), descEl = q('.ev-desc');
-    var chip = filterEl ? filterEl.querySelector('.chip[data-f="' + li.dataset.s + '"] span') : null;
-    var day = dayEl ? dayEl.textContent : '', time = timeEl ? timeEl.textContent : '';
+    var e = li._ev || {};
+    var day = t('d' + ((+e.day || 0) + 1));
+    var time = e.time || '';
     return {
-      eid: li.dataset.eid,
-      title: e ? e.title : (titleEl ? titleEl.textContent : ''),
-      sport: e ? e.sport : (chip ? chip.textContent : ''),
-      desc: e ? (e.desc || '') : (descEl ? descEl.textContent : ''),
-      extra: e ? (e.desc || '') : (sm ? t(sm.x) : ''),
-      host: e ? (e.org || '—') : (sm ? t(sm.h) : '—'),
-      place: e ? (e.place || '—') : (sm ? t(sm.p) : '—'),
+      eid: e.id || '',
+      title: e.title || '',
+      sport: e.sport || '',
+      desc: e.desc || '',
+      host: e.org || '—',
+      place: e.place || '—',
       when: (day + (time ? ' · ' + time : '')).replace(/^ · /, ''),
-      custom: !!e,
-      hasDesc: e ? !!e.desc : true
+      mine: !!e.isMine
     };
   }
 
@@ -183,8 +296,61 @@
     if (el) el.textContent = t('evCount', { n: n });
   }
 
-  function saveCustom() {
-    store(CUSTOM_KEY, JSON.stringify(items.filter(function (li) { return li._ev; }).map(function (li) { return li._ev; })));
+  var lastStats = null;
+
+  function paintStats(stats) {
+    lastStats = stats || {};
+    var s = stats || {};
+    var setNum = function (id, n) {
+      var el = $(id);
+      if (!el) return;
+      try { el.textContent = Number(n || 0).toLocaleString(lang === 'ar' ? 'ar-TN' : lang === 'fr' ? 'fr-FR' : 'en-GB'); }
+      catch (e) { el.textContent = String(Number(n || 0)); }
+    };
+    setNum('statPlayers', s.players || 0);
+    setNum('statGames', s.games || 0);
+  }
+
+  /* ---------- empty / loading / error states for the events list ---------- */
+  function renderEvState() {
+    updateCount();
+    if (!evStateEl || !listEl) return;
+    var visible = items.filter(function (li) { return !li.hidden; }).length;
+    var mode = '';
+    if (evState.loading && !evState.loadedOnce && !items.length) mode = 'loading';
+    else if (evState.error && !items.length) mode = 'error';
+    else if (evState.loadedOnce && visible === 0) mode = items.length === 0 ? 'empty' : 'emptyFilter';
+    if (!mode) {
+      evStateEl.hidden = true;
+      evStateEl.innerHTML = '';
+      evStateEl.className = 'ev-state';
+      listEl.hidden = items.length === 0;
+      return;
+    }
+    evStateEl.hidden = false;
+    evStateEl.className = 'ev-state is-' + mode;
+    listEl.hidden = true;
+    var html = '';
+    if (mode === 'loading') {
+      html = '<span class="ev-spin" aria-hidden="true"></span><p>' + esc(t('evLoading')) + '</p>';
+    } else if (mode === 'error') {
+      html = '<b>' + esc(t('evErrTitle')) + '</b><p>' + esc(t('evErrText')) + '</p>' +
+        '<button class="btn btn-solid" type="button" id="evRetry">' + esc(t('evRetry')) + '</button>';
+    } else if (mode === 'empty') {
+      html = '<span class="ev-state-ico" aria-hidden="true"><svg><use href="#i-calendar"/></svg></span>' +
+        '<b>' + esc(t('evEmptyTitle')) + '</b><p>' + esc(t('evEmptyText')) + '</p>' +
+        '<a class="btn btn-solid" href="#host">' + esc(t('evEmptyCta')) + '<svg class="flip" aria-hidden="true"><use href="#i-arrow"/></svg></a>';
+    } else {
+      var chip = filterEl ? filterEl.querySelector('.chip[data-f="' + evState.filter + '"] span') : null;
+      html = '<b>' + esc(t('evEmptyFilterTitle', { sport: chip ? chip.textContent : '' })) + '</b>' +
+        '<p>' + esc(t('evEmptyFilterText')) + '</p>' +
+        '<button class="btn btn-line" type="button" id="evShowAll">' + esc(t('evShowAll')) + '</button>';
+    }
+    evStateEl.innerHTML = html;
+    var retry = $('evRetry');
+    if (retry) retry.addEventListener('click', function () { refreshEvents(); });
+    var showAll = $('evShowAll');
+    if (showAll) showAll.addEventListener('click', function () { setFilter('all'); });
   }
 
   /* ---------- party-size join menu ---------- */
@@ -193,7 +359,8 @@
   function buildJoinMenu(li) {
     var menu = li._menu;
     if (!menu) return;
-    var left = Math.max(0, +li.dataset.cap - +li.dataset.taken);
+    var e = li._ev || {};
+    var left = Math.max(0, (+e.cap || 0) - (+e.taken || 0));
     var max = Math.min(left, 12);
     menu.innerHTML = '';
     var head = document.createElement('div');
@@ -274,48 +441,105 @@
     if (n >= 0) { e.preventDefault(); opts[n].focus(); }
   }
 
-  function joinWith(li, n) {
-    var left = +li.dataset.cap - +li.dataset.taken;
-    if (!(n >= 1) || n > left) { closeJoinMenu(li, true); return; }
+  /* ---------- join / waitlist / leave: server is the source of truth ---------- */
+  function setBusy(li, busy) {
+    li._busy = !!busy;
     var btn = li.querySelector('.join');
-    li.dataset.taken = +li.dataset.taken + n;
-    li._seats = n;
-    btn.setAttribute('aria-pressed', 'true');
-    if (li._ev) { li._ev.taken = +li.dataset.taken; saveCustom(); }
-    closeJoinMenu(li, false);
-    paint(li);
-    btn.focus({ preventScroll: true });
-    /* draw the eye to the new group-chat option on the card */
-    var g = li.querySelector('.ev-act[data-act="group"]');
-    if (g && !g.hidden) {
-      g.classList.remove('is-new');
-      void g.offsetWidth;
-      g.classList.add('is-new');
-      window.setTimeout(function () { g.classList.remove('is-new'); }, 1700);
+    if (btn) { btn.disabled = !!busy; btn.classList.toggle('is-busy', !!busy); }
+    li.classList.toggle('is-busy', !!busy);
+  }
+
+  function replaceEvent(ev, animate) {
+    if (!ev) return null;
+    var li = liById(ev.id);
+    if (!li) {
+      li = createCard(ev, !!animate);
+      if (listEl) { listEl.appendChild(li); if (typeof revealObserve === 'function') revealObserve(li); }
     }
+    li._ev = ev;
+    li._stamp = ev.updatedAt || '';
+    paint(li);
+    applyFilter(true);
+    /* keep the sheet in sync if it shows this game */
+    if (evModal && evModal.classList.contains('open') && evUi.li === li && evUi.mode) {
+      if (evUi.mode === 'group' && !isJoined(li)) closeEventSheet();
+      else renderEventSheet();
+    }
+    return li;
+  }
+
+  function joinAction(li, n, waitlist) {
+    if (!li || li._busy) return;
+    if (!state.user) { openLogin(undefined, 'login', 'cardErrAuth'); return; }
+    var e = li._ev;
+    var body = waitlist ? { waitlist: true } : { seats: Math.max(1, n || 1) };
+    setBusy(li, true);
+    setEvMsg(li, 'cardWorking', false);
+    api('POST', '/api/events/' + encodeURIComponent(e.id) + '/join', body).then(function (data) {
+      var cur = liById(e.id);
+      if (!cur) return;
+      setBusy(cur, false);
+      replaceEvent(data.event);
+      var msgKey = waitlist ? 'cardWait' : (body.seats > 1 ? 'cardJoinedMany' : 'cardJoined');
+      setEvMsg(cur, msgKey, false, waitlist ? null : { n: body.seats }, waitlist ? 5000 : 3500);
+      var btn = cur.querySelector('.join');
+      if (btn) btn.focus({ preventScroll: true });
+      if (waitlist) { /* nothing else to do */ }
+    }, function (err) {
+      var cur = liById(e.id) || li;
+      setBusy(cur, false);
+      if (isAuthErr(err)) { state.user = null; paintUser(); openLogin(undefined, 'login', 'cardErrAuth'); return; }
+      setEvMsg(cur, errKey(err), true);
+      if (err.code === 'not_enough_spots' || err.code === 'already_joined' || err.code === 'already_waitlisted' || err.code === 'event_not_found') refreshEvents();
+    });
+  }
+
+  function leaveAction(li) {
+    if (!li || li._busy) return;
+    if (!state.user) { openLogin(undefined, 'login', 'cardErrAuth'); return; }
+    var e = li._ev;
+    var wasWait = isWaitOf(li);
+    setBusy(li, true);
+    setEvMsg(li, 'cardWorking', false);
+    api('DELETE', '/api/events/' + encodeURIComponent(e.id) + '/join').then(function (data) {
+      var cur = liById(e.id);
+      if (!cur) return;
+      setBusy(cur, false);
+      replaceEvent(data.event);
+      setEvMsg(cur, wasWait ? 'cardWaitLeft' : 'cardLeft', false, null, 3000);
+      var btn = cur.querySelector('.join');
+      if (btn) btn.focus({ preventScroll: true });
+    }, function (err) {
+      var cur = liById(e.id) || li;
+      setBusy(cur, false);
+      if (isAuthErr(err)) { state.user = null; paintUser(); openLogin(undefined, 'login', 'cardErrAuth'); return; }
+      setEvMsg(cur, errKey(err), true);
+      if (err.code === 'event_not_found') refreshEvents();
+    });
+  }
+
+  function joinWith(li, n) {
+    if (!li._ev) return;
+    var left = (+li._ev.cap || 0) - (+li._ev.taken || 0);
+    if (!(n >= 1) || n > left) { closeJoinMenu(li, true); return; }
+    closeJoinMenu(li, false);
+    joinAction(li, n, false);
+    var btn = li.querySelector('.join');
+    if (btn) btn.focus({ preventScroll: true });
   }
 
   function onJoinClick(li) {
-    var btn = li.querySelector('.join');
-    var on = btn.getAttribute('aria-pressed') === 'true';
-    var full = +li.dataset.taken >= +li.dataset.cap;
-    if (on) {
-      /* leave the game (release every seat taken) or the waitlist */
-      if (li._seats > 0) {
-        li.dataset.taken = Math.max(0, +li.dataset.taken - li._seats);
-        li._seats = 0;
-      }
-      btn.setAttribute('aria-pressed', 'false');
-      if (li._ev) { li._ev.taken = +li.dataset.taken; saveCustom(); }
-      closeJoinMenu(li, false);
-      paint(li);
+    if (!li._ev || li._busy) return;
+    if (!state.user) { openLogin(undefined, 'login', 'cardErrAuth'); return; }
+    var seats = seatsOf(li), wait = isWaitOf(li), left = (+li._ev.cap || 0) - (+li._ev.taken || 0);
+    if (seats > 0 || wait) {
+      /* leave the game (release every seat taken) or leave the waitlist */
+      leaveAction(li);
       return;
     }
-    if (full) {
+    if (left <= 0) {
       /* waitlist stays one tap */
-      li._seats = 0;
-      btn.setAttribute('aria-pressed', 'true');
-      paint(li);
+      joinAction(li, 0, true);
       return;
     }
     openJoinMenu(li);
@@ -324,15 +548,6 @@
   function bindEv(li) {
     if (li._bound) return;
     li._bound = true;
-    li.dataset.base = li.dataset.taken;
-    li._seats = 0;
-    if (li._ev) {
-      li.dataset.eid = li._ev.id;
-    } else {
-      li._static = STATIC_META[staticIdx] || STATIC_META[0];
-      staticIdx++;
-      li.dataset.eid = 'g' + staticIdx;
-    }
     items.push(li);
 
     /* wrap the join button in a box that anchors the party-size dropdown */
@@ -353,12 +568,13 @@
     li._box = box;
     li._menu = menu;
 
-    /* small action strip under every event: details, host chat, event chat */
+    /* action strip under every event: details, host chat, edit (owner), seats, event chat */
     var links = document.createElement('div');
     links.className = 'ev-links';
     links.innerHTML =
       '<button class="ev-act" type="button" data-act="details"><svg aria-hidden="true"><use href="#i-info"/></svg><span></span></button>' +
       '<button class="ev-act" type="button" data-act="host"><svg aria-hidden="true"><use href="#i-chat"/></svg><span></span></button>' +
+      '<button class="ev-act ev-act-edit" type="button" data-act="edit" hidden><svg aria-hidden="true"><use href="#i-edit"/></svg><span></span></button>' +
       '<span class="ev-seats" hidden></span>' +
       '<button class="ev-act ev-act-chat" type="button" data-act="group" hidden><svg aria-hidden="true"><use href="#i-chat"/></svg><span></span></button>';
     li.appendChild(links);
@@ -373,28 +589,62 @@
     links.addEventListener('click', function (e) {
       var act = e.target && e.target.closest ? e.target.closest('.ev-act') : null;
       if (!act || act.hidden) return;
+      if (act.dataset.act === 'edit') { startEditEvent(li); return; }
       openEventSheet(li, act.dataset.act, act);
     });
     paint(li);
   }
-  $$('#list .ev').forEach(bindEv);
 
-  document.addEventListener('click', function (e) {
-    if (openMenuLi && openMenuLi._box && !openMenuLi._box.contains(e.target)) closeJoinMenu(openMenuLi, false);
-  });
-  window.addEventListener('scroll', function () {
-    if (openMenuLi) closeJoinMenu(openMenuLi, false);
-  }, { passive: true });
-  window.addEventListener('resize', function () {
-    if (openMenuLi) closeJoinMenu(openMenuLi, false);
-  });
+  var ICON_SPORTS = { football: 1, padel: 1, running: 1, cycling: 1 };
+
+  function createCard(e, animate) {
+    var key = e.sportKey || 'any';
+    chipFor(key, e.sport);
+    var li = document.createElement('li');
+    li.className = 'ev' + (animate ? ' is-fresh' : '');
+    li.dataset.s = key;
+    li.dataset.eid = e.id;
+    li.dataset.cap = e.cap;
+    li.dataset.taken = e.taken || 0;
+    li._ev = e;
+    li._stamp = e.updatedAt || '';
+    var known = ICON_SPORTS[key];
+    var ico = known ? key : 'any';
+    var icoName = known ? key : 'any';
+    li.innerHTML =
+      '<div class="when"><span class="ico sm ' + ico + '" aria-hidden="true"><svg><use href="#i-' + icoName + '"/></svg></span><span class="when-text"><span class="day"></span><small></small></span></div>' +
+      '<div class="what"><span class="ev-title" dir="auto"></span><span class="ev-new" hidden></span><span class="ev-own" hidden></span><small class="ev-desc" dir="auto"></small><small class="ev-meta" dir="auto"></small><span class="ev-msg" role="status"></span></div>' +
+      '<div class="spots"><b></b><span class="bar" aria-hidden="true"><i></i></span></div>' +
+      '<button class="join" type="button" aria-pressed="false"></button>';
+    bindEv(li);
+    paint(li);
+    if (animate) window.setTimeout(function () { li.classList.remove('is-fresh'); }, 1750);
+    return li;
+  }
+
+  function removeCard(li) {
+    if (!li) return;
+    if (openMenuLi === li) closeJoinMenu(li, false);
+    if (li._msgTimer) window.clearTimeout(li._msgTimer);
+    if (evModal && evUi.li === li && evModal.classList.contains('open')) closeEventSheet();
+    var i = items.indexOf(li);
+    if (i !== -1) items.splice(i, 1);
+    if (li.parentNode) li.parentNode.removeChild(li);
+  }
 
   function setFilter(f) {
-    if (!document.querySelector('.chip[data-f="' + f + '"]')) f = 'all';
+    if (!filterEl || !filterEl.querySelector('.chip[data-f="' + f + '"]')) f = 'all';
+    evState.filter = f;
     $$('.chip').forEach(function (x) { x.setAttribute('aria-pressed', String(x.dataset.f === f)); });
+    closeAllMenus();
+    applyFilter(true);
+  }
+
+  function applyFilter(recount) {
+    var f = evState.filter;
     items.forEach(function (li) { li.hidden = f !== 'all' && li.dataset.s !== f; });
-    updateCount();
-    return f;
+    if (recount) updateCount();
+    renderEvState();
   }
 
   function bindChip(c) {
@@ -406,6 +656,7 @@
 
   /* make sure a filter chip exists for the sport (new chips allow any sport) */
   function chipFor(key, label) {
+    if (!key) key = 'any';
     var c = filterEl ? filterEl.querySelector('.chip[data-f="' + key + '"]') : null;
     if (c) return c;
     if (!filterEl) return null;
@@ -421,43 +672,92 @@
     return c;
   }
 
-  function addCustomEvent(e, animate) {
-    var key = e.key || sportKey(e.sport);
-    chipFor(key, e.sport);
-    var li = document.createElement('li');
-    li.className = 'ev' + (animate ? ' is-fresh' : '');
-    li.dataset.s = key;
-    li.dataset.custom = '1';
-    li.dataset.cap = +e.cap;
-    li.dataset.taken = +(e.taken || 0);
-    li._ev = {
-      id: e.id || 'ev-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      sport: e.sport, key: key, title: e.title, desc: e.desc || '',
-      day: +e.day || 0, time: e.time || '', place: e.place || '',
-      cap: +e.cap, taken: +(e.taken || 0), org: e.org || '', email: e.email || ''
-    };
-    li.innerHTML =
-      '<div class="when"><span class="ico sm any" aria-hidden="true"><svg><use href="#i-any"/></svg></span><span class="when-text"><span class="day"></span><small></small></span></div>' +
-      '<div class="what"><span class="ev-title"></span><span class="ev-new"></span><small class="ev-desc"></small><small class="ev-meta"></small></div>' +
-      '<div class="spots"><b></b><span class="bar" aria-hidden="true"><i></i></span></div>' +
-      '<button class="join" type="button" aria-pressed="false"></button>';
-    li.querySelector('.when-text small').textContent = li._ev.time;
-    if (listEl) listEl.insertBefore(li, listEl.firstChild);
-    bindEv(li);
-    paintCopy(li);
-    paint(li);
-    updateCount();
-    if (animate) window.setTimeout(function () { li.classList.remove('is-fresh'); }, 1750);
-    return li;
+  /* ---------- loading the shared schedule ---------- */
+  var refreshPromise = null;
+
+  function refreshEvents(opts) {
+    var silent = !!(opts && opts.silent);
+    if (refreshPromise) return refreshPromise;
+    if (!evState.loadedOnce && !silent) {
+      evState.loading = true;
+      evState.error = false;
+      renderEvState();
+    }
+    refreshPromise = api('GET', '/api/events').then(function (data) {
+      refreshPromise = null;
+      var first = !evState.loadedOnce;
+      evState.loading = false;
+      evState.error = false;
+      evState.loadedOnce = true;
+      var list = Array.isArray(data.events) ? data.events : [];
+      var seen = {};
+      list.forEach(function (e) {
+        seen[e.id] = true;
+        var li = liById(e.id);
+        if (!li) {
+          li = createCard(e, !first);
+          li.hidden = true;
+          if (!first) setEvMsg(li, 'evJustPosted', false, null, 4200);
+        } else {
+          var changed = li._stamp && e.updatedAt && li._stamp !== e.updatedAt;
+          li._ev = e;
+          li._stamp = e.updatedAt || '';
+          if (changed && !first && !li._busy) {
+            li.classList.remove('is-fresh');
+            void li.offsetWidth;
+            li.classList.add('is-fresh');
+            window.setTimeout(function () { li.classList.remove('is-fresh'); }, 1750);
+          }
+        }
+        if (listEl) {
+          listEl.appendChild(li);
+          if (revealObserve) revealObserve(li);
+        }
+      });
+      items.slice().forEach(function (li) {
+        if (!li._ev || !seen[li._ev.id]) removeCard(li);
+      });
+      items.forEach(function (li) { if (!li._busy) paint(li); });
+      /* drop browser-local demo chats that belong to games no longer on the board */
+      var chatIds = Object.keys(chats);
+      if (chatIds.length) {
+        var pruned = false;
+        chatIds.forEach(function (id) { if (!seen[id]) { delete chats[id]; pruned = true; } });
+        if (pruned) saveChats();
+      }
+      paintStats(data.stats || {});
+      applyFilter(true);
+      /* keep an open sheet in sync with fresh data */
+      if (evModal && evModal.classList.contains('open') && evUi.li && evUi.mode) renderEventSheet();
+      return data;
+    }, function (err) {
+      refreshPromise = null;
+      evState.loading = false;
+      if (!evState.loadedOnce) evState.error = true;
+      renderEvState();
+      return null;
+    });
+    return refreshPromise;
   }
 
-  function loadCustom() {
-    try {
-      var arr = JSON.parse(load(CUSTOM_KEY) || '[]');
-      return Array.isArray(arr) ? arr.filter(function (e) { return e && typeof e.title === 'string' && typeof e.sport === 'string' && +e.cap >= 2; }) : [];
-    } catch (e) { return []; }
-  }
+  /* light background refresh: polling while visible + when the tab regains focus */
+  window.setInterval(function () {
+    if (document.visibilityState === 'visible' && state.introDone) refreshEvents({ silent: true });
+  }, 20000);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && evState.loadedOnce) refreshEvents({ silent: true });
+  });
+  window.addEventListener('online', function () { if (evState.loadedOnce) refreshEvents({ silent: true }); });
 
+  document.addEventListener('click', function (e) {
+    if (openMenuLi && openMenuLi._box && !openMenuLi._box.contains(e.target)) closeJoinMenu(openMenuLi, false);
+  });
+  window.addEventListener('scroll', function () {
+    if (openMenuLi) closeJoinMenu(openMenuLi, false);
+  }, { passive: true });
+  window.addEventListener('resize', function () {
+    if (openMenuLi) closeJoinMenu(openMenuLi, false);
+  });
   /* ============================================================
      SPORTS PANELS
      ============================================================ */
@@ -515,6 +815,7 @@
   var mParallax = motionOn ? $$('.sports, .events, .how, .host-sec, .foot') : [];
   var clampN = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
 
+  var revealObserve = function () {};
   /* ---------- 1. reveal on scroll: heads rise in 3D, cards glide up ---------- */
   (function () {
     if (!motionOn) return;
@@ -548,6 +849,17 @@
       });
     }, { threshold: 0.08, rootMargin: '0px 0px -6% 0px' });
     pend.forEach(function (el) { io.observe(el); });
+    /* API-rendered cards register here so they get the same glide-up reveal */
+    revealObserve = function (el) {
+      if (!el || !el.classList || !el.parentNode) return;
+      if (!el.classList.contains('rv-card')) {
+        el.classList.add('rv-card');
+        var sibs = $$('.ev', el.parentNode);
+        var idx = sibs.indexOf(el);
+        if (idx > 0) el.style.setProperty('--rvd', Math.min(idx, 5) * 70 + 'ms');
+      }
+      io.observe(el);
+    };
     /* safety net: anything sitting in the viewport (restored scroll, odd engines) shows up on load */
     var settle = function () {
       pend.forEach(function (el) {
@@ -717,95 +1029,218 @@
   }
 
   /* ============================================================
-     HOST FORM
+     HOST FORM — asks the server to notify the GATHER team. The
+     notification goes to both cofounders with the requester's email.
      ============================================================ */
+  var hostUi = { pending: false, statusKey: '', isErr: false, email: '' };
   var hostForm = $('form');
+
+  function paintHost() {
+    var hostThanks = $('thanks');
+    if (!hostThanks) return;
+    hostThanks.classList.toggle('err', !!hostUi.isErr);
+    hostThanks.classList.toggle('is-pending', hostUi.statusKey === 'hostSending');
+    hostThanks.textContent = hostUi.statusKey ? t(hostUi.statusKey, { email: hostUi.email }) : '';
+    var form = $('form');
+    var b = form ? form.querySelector('button[type="submit"]') : null;
+    if (b) {
+      b.disabled = !!hostUi.pending;
+      b.setAttribute('aria-busy', String(!!hostUi.pending));
+    }
+  }
+
   if (hostForm) {
-    var hostEmail = $('em'), hostThanks = $('thanks');
+    var hostEmail = $('em');
     var emailOk = function (v) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v); };
     hostEmail.addEventListener('input', function () {
       if (hostEmail.getAttribute('aria-invalid') === 'true' && emailOk(hostEmail.value.trim())) {
         hostEmail.removeAttribute('aria-invalid');
-        hostThanks.textContent = '';
-        hostThanks.classList.remove('err');
+        if (hostUi.isErr) { hostUi.statusKey = ''; hostUi.isErr = false; paintHost(); }
       }
     });
     hostForm.addEventListener('submit', function (e) {
       e.preventDefault();
+      if (hostUi.pending) return;
       var v = hostEmail.value.trim();
       if (!emailOk(v)) {
         hostEmail.setAttribute('aria-invalid', 'true');
-        state.emailSent = null;
-        hostThanks.textContent = t('login.errEmail');
-        hostThanks.classList.add('err');
+        hostUi.email = v;
+        hostUi.statusKey = 'login.errEmail';
+        hostUi.isErr = true;
+        paintHost();
         hostEmail.focus();
         return;
       }
       hostEmail.removeAttribute('aria-invalid');
-      state.emailSent = v;
-      hostThanks.classList.remove('err');
-      hostThanks.textContent = t('thanks', { email: v });
-      hostForm.reset();
+      hostUi.pending = true;
+      hostUi.email = v;
+      hostUi.statusKey = 'hostSending';
+      hostUi.isErr = false;
+      paintHost();
+      api('POST', '/api/email-request', {
+        email: v, kind: 'host-guide', lang: lang,
+        page: (location.pathname || '/') + (location.hash || ''), note: ''
+      }).then(function () {
+        hostUi.pending = false;
+        hostUi.statusKey = 'thanks';
+        hostUi.isErr = false;
+        hostForm.reset();
+        paintHost();
+        hostEmail.focus({ preventScroll: true });
+      }, function (err) {
+        hostUi.pending = false;
+        hostUi.statusKey = errKey(err);
+        hostUi.isErr = true;
+        if (err.fields && err.fields.email) hostEmail.setAttribute('aria-invalid', 'true');
+        paintHost();
+      });
     });
   }
 
   /* ============================================================
-     ORGANIZER BUILDER — publish a game in ANY sport
+     ORGANIZER BUILDER — publish a new game, or edit one you own.
+     Signed-in accounts only; games are stored on the server.
      ============================================================ */
   var evForm = $('evForm');
   var orgMsg = $('orgMsg');
-  var orgState = { key: '', sport: '', isErr: false, lastKey: '' };
-  var orgEmailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+  var orgCancel = $('orgCancel');
+  var orgSubmitText = $('orgSubmitText');
+  var orgState = { key: '', sport: '', isErr: false, lastKey: '', pending: false, editId: '' };
   var orgFields = {
-    sport: { el: $('evSport'), err: 'orgErrSport', test: function (v) { return v.trim().length >= 2; } },
-    title: { el: $('evTitle'), err: 'orgErrTitle', test: function (v) { return v.trim().length >= 2; } },
-    time: { el: $('evTime'), err: 'orgErrTime', test: function (v) { return v.trim().length >= 2; } },
+    sport: { el: $('evSport'), err: 'orgErrSport', test: function (v) { return v.trim().length >= 2 && v.trim().length <= 40; } },
+    title: { el: $('evTitle'), err: 'orgErrTitle', test: function (v) { return v.trim().length >= 2 && v.trim().length <= 80; } },
+    time: { el: $('evTime'), err: 'orgErrTime', test: function (v) { return v.trim().length >= 1 && v.trim().length <= 16; } },
     cap: { el: $('evCap'), err: 'orgErrCap', test: function (v) { var s = String(v).trim(); var n = +s; return /^\d+$/.test(s) && n >= 2 && n <= 200; } },
-    place: { el: $('evPlace'), err: 'orgErrPlace', test: function (v) { return v.trim().length >= 2; } },
-    org: { el: $('evOrg'), err: 'orgErrName', test: function (v) { return v.trim().length >= 2; } },
-    email: { el: $('evOrgEmail'), err: 'orgErrEmail', test: function (v) { return orgEmailRe.test(v.trim()); } }
+    place: { el: $('evPlace'), err: 'orgErrPlace', test: function (v) { return v.trim().length >= 2 && v.trim().length <= 60; } },
+    org: { el: $('evOrg'), err: 'orgErrName', test: function (v) { return v.trim().length >= 2 && v.trim().length <= 40; } }
   };
+  var orgEmailRe = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+  function paintOrgForm() {
+    var editing = !!orgState.editId;
+    if (orgSubmitText) orgSubmitText.textContent = orgState.pending ? t(orgState.editId ? 'orgSaving' : 'orgPublishing') : t(editing ? 'orgSave' : 'orgSubmit');
+    if (orgCancel) {
+      orgCancel.hidden = !editing;
+      orgCancel.disabled = !!orgState.pending;
+    }
+    if (evForm) {
+      evForm.classList.toggle('is-editing', editing);
+      var submit = evForm.querySelector('button[type="submit"]');
+      if (submit) {
+        submit.disabled = !!orgState.pending;
+        submit.setAttribute('aria-busy', String(!!orgState.pending));
+      }
+    }
+  }
 
   function paintOrgMsg() {
     if (!orgMsg) return;
     orgMsg.classList.toggle('err', !!orgState.isErr);
-    if (!orgState.key) { orgMsg.textContent = ''; return; }
-    if (orgState.key === 'orgDone') {
-      orgMsg.textContent = t('orgDone', { sport: orgState.sport }) + ' ';
-      var a = document.createElement('a');
-      a.href = '#events';
-      a.textContent = t('orgSee');
-      a.addEventListener('click', function () {
-        var chip = document.querySelector('.chip[data-f="' + orgState.lastKey + '"]');
-        if (chip) chip.click();
-      });
-      orgMsg.appendChild(a);
-    } else {
-      orgMsg.textContent = t(orgState.key);
+    orgMsg.classList.toggle('is-pending', !!orgState.pending);
+    orgMsg.innerHTML = '';
+    if (orgState.key) {
+      var link = null;
+      if (orgState.key === 'orgDone' || orgState.key === 'orgEdited') {
+        orgMsg.appendChild(document.createTextNode(t(orgState.key, { sport: orgState.sport }) + ' '));
+        link = document.createElement('a');
+        link.href = '#events';
+        link.textContent = t('orgSee');
+        link.addEventListener('click', function () {
+          if (evState.filter !== 'all' && evState.filter !== orgState.lastKey) setFilter('all');
+          refreshEvents({ silent: true });
+        });
+        orgMsg.appendChild(link);
+      } else if (orgState.key === 'orgErrAuth') {
+        orgMsg.appendChild(document.createTextNode(t('orgErrAuth') + ' '));
+        link = document.createElement('button');
+        link.type = 'button';
+        link.className = 'org-link';
+        link.textContent = t('orgLogin');
+        link.addEventListener('click', function () { openLogin('host', 'login'); });
+        orgMsg.appendChild(link);
+      } else {
+        orgMsg.textContent = t(orgState.key, orgState.key === 'orgDone' ? { sport: orgState.sport } : null);
+      }
     }
+    paintOrgForm();
   }
 
   function fillOrganizer() {
-    if (!state.user) return;
-    var nm = $('evOrg'), em = $('evOrgEmail');
+    if (!evForm || !state.user || orgState.editId || state.user.role === 'moderator') return;
+    var nm = $('evOrg');
     if (nm && !nm.value.trim()) nm.value = state.user.name;
-    if (em && !em.value.trim()) em.value = state.user.email;
   }
 
   function hasInvalidOrgField() {
     return Object.keys(orgFields).some(function (k) { return orgFields[k].el && orgFields[k].el.getAttribute('aria-invalid') === 'true'; });
   }
 
+  function setOrgValue(id, value) {
+    var el = $(id);
+    if (el) el.value = value == null ? '' : String(value);
+  }
+
+  function clearOrgInvalid() {
+    Object.keys(orgFields).forEach(function (k) { if (orgFields[k].el) orgFields[k].el.removeAttribute('aria-invalid'); });
+  }
+
+  function resetOrgForm(keepMessage) {
+    if (evForm) ['evTitle', 'evPlace', 'evDesc'].forEach(function (id) { setOrgValue(id, ''); });
+    clearOrgInvalid();
+    orgState.editId = '';
+    orgState.pending = false;
+    if (!keepMessage) { orgState.key = ''; orgState.isErr = false; }
+    paintOrgMsg();
+  }
+
+  function startEditEvent(li) {
+    if (!li || !li._ev) return;
+    if (!state.user) { openLogin('host', 'login', 'cardErrAuth'); return; }
+    if (!li._ev.isMine) { setEvMsg(li, 'cardErrOwner', true); return; }
+    var e = li._ev;
+    if (evModal && evModal.classList.contains('open')) closeEventSheet();
+    setOrgValue('evSport', e.sport);
+    setOrgValue('evTitle', e.title);
+    setOrgValue('evDay', String(+e.day || 0));
+    setOrgValue('evTime', e.time);
+    setOrgValue('evCap', e.cap);
+    setOrgValue('evPlace', e.place);
+    setOrgValue('evOrg', e.org);
+    setOrgValue('evDesc', e.desc || '');
+    clearOrgInvalid();
+    orgState.editId = e.id;
+    orgState.key = '';
+    orgState.isErr = false;
+    orgState.pending = false;
+    paintOrgMsg();
+    var org = $('organizer');
+    if (org) org.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+    window.setTimeout(function () {
+      var title = $('evTitle');
+      if (title) title.focus({ preventScroll: true });
+    }, reduce ? 0 : 420);
+  }
+
+  if (orgCancel) {
+    orgCancel.addEventListener('click', function () {
+      if (orgState.pending) return;
+      resetOrgForm();
+      var sport = $('evSport');
+      if (sport) sport.focus({ preventScroll: true });
+    });
+  }
+
   if (evForm) {
     Object.keys(orgFields).forEach(function (k) {
       var f = orgFields[k];
       if (!f.el) return;
-      var evt = f.el.tagName === 'SELECT' ? 'change' : 'input';
-      f.el.addEventListener(evt, function () {
+      var evtName = f.el.tagName === 'SELECT' ? 'change' : 'input';
+      f.el.addEventListener(evtName, function () {
         if (f.el.getAttribute('aria-invalid') === 'true' && f.test(f.el.value)) {
           f.el.removeAttribute('aria-invalid');
           if (orgState.isErr && !hasInvalidOrgField()) {
-            orgState = { key: '', sport: '', isErr: false, lastKey: orgState.lastKey };
+            orgState.key = '';
+            orgState.isErr = false;
             paintOrgMsg();
           }
         }
@@ -814,6 +1249,13 @@
 
     evForm.addEventListener('submit', function (e) {
       e.preventDefault();
+      if (orgState.pending) return;
+      if (!state.user) {
+        orgState.key = 'orgErrAuth';
+        orgState.isErr = true;
+        paintOrgMsg();
+        return;
+      }
       var firstBad = null, firstKey = '';
       Object.keys(orgFields).forEach(function (k) {
         var f = orgFields[k];
@@ -825,42 +1267,100 @@
         }
       });
       if (firstBad) {
-        orgState = { key: firstKey, sport: '', isErr: true, lastKey: orgState.lastKey };
+        orgState.key = firstKey;
+        orgState.isErr = true;
+        orgState.pending = false;
         paintOrgMsg();
         firstBad.focus();
         return;
       }
-      if (items.filter(function (li) { return li._ev; }).length >= MAX_CUSTOM) {
-        orgState = { key: 'orgErrCount', sport: '', isErr: true, lastKey: orgState.lastKey };
+      var editingId = orgState.editId;
+      if (!editingId && items.filter(function (li) { return li._ev && li._ev.isMine; }).length >= MAX_CUSTOM) {
+        orgState.key = 'orgErrCount';
+        orgState.isErr = true;
         paintOrgMsg();
         return;
       }
       var val = function (id) { var el = $(id); return el ? el.value.trim().replace(/\s+/g, ' ') : ''; };
-      var li = addCustomEvent({
-        id: 'ev-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-        sport: val('evSport').slice(0, 40), key: sportKey(val('evSport')),
+      var payload = {
+        sport: val('evSport').slice(0, 40),
         title: val('evTitle').slice(0, 80),
         desc: val('evDesc').slice(0, 140),
         day: +($('evDay') ? $('evDay').value : 0) || 0,
         time: val('evTime').slice(0, 16),
         place: val('evPlace').slice(0, 60),
         org: val('evOrg').slice(0, 40),
-        email: val('evOrgEmail').slice(0, 80),
-        cap: Math.round(+val('evCap')),
-        taken: 0
-      }, true);
-      saveCustom();
-      setFilter('all');
-      orgState = { key: 'orgDone', sport: li._ev.sport, isErr: false, lastKey: li.dataset.s };
+        cap: Math.round(+val('evCap'))
+      };
+      orgState.pending = true;
+      orgState.key = 'orgWorking';
+      orgState.isErr = false;
       paintOrgMsg();
-      ['evTitle', 'evPlace', 'evDesc'].forEach(function (id) { if ($(id)) $(id).value = ''; });
-      var see = orgMsg ? orgMsg.querySelector('a') : null;
-      if (see) see.focus({ preventScroll: true });
+
+      var req = editingId
+        ? api('PATCH', '/api/events/' + encodeURIComponent(editingId), payload)
+        : api('POST', '/api/events', payload);
+
+      req.then(function (data) {
+        var ev = data.event;
+        orgState.pending = false;
+        if (editingId) {
+          replaceEvent(ev, false);
+          resetOrgForm(true);
+          orgState.key = 'orgEdited';
+          orgState.sport = ev.sport;
+          orgState.lastKey = ev.sportKey;
+          orgState.isErr = false;
+          paintOrgMsg();
+          if (evState.filter !== 'all' && evState.filter !== ev.sportKey) setFilter('all');
+          refreshEvents({ silent: true });
+        } else {
+          orgState.editId = '';
+          orgState.key = 'orgDone';
+          orgState.sport = ev.sport;
+          orgState.lastKey = ev.sportKey;
+          orgState.isErr = false;
+          replaceEvent(ev, true);
+          setFilter('all');
+          paintOrgMsg();
+          ['evTitle', 'evPlace', 'evDesc'].forEach(function (id) { setOrgValue(id, ''); });
+          refreshEvents({ silent: true });
+        }
+        var see = orgMsg ? orgMsg.querySelector('a') : null;
+        if (see) see.focus({ preventScroll: true });
+      }, function (err) {
+        orgState.pending = false;
+        if (isAuthErr(err)) {
+          state.user = null;
+          paintUser();
+          orgState.editId = '';
+          orgState.key = 'orgErrAuth';
+          orgState.isErr = true;
+          paintOrgMsg();
+          return;
+        }
+        var first = null, firstKey = '';
+        if (err.fields) {
+          Object.keys(err.fields).forEach(function (k) {
+            var f = orgFields[k];
+            if (!f || !f.el) return;
+            f.el.setAttribute('aria-invalid', 'true');
+            if (!first) { first = f.el; firstKey = f.err; }
+          });
+        }
+        orgState.isErr = true;
+        if (first) {
+          orgState.key = firstKey;
+          paintOrgMsg();
+          first.focus();
+        } else {
+          orgState.key = err.code === 'validation' ? 'orgErrForm' : errKey(err);
+          paintOrgMsg();
+        }
+        if (err.code === 'not_owner' || err.code === 'event_not_found') refreshEvents({ silent: true });
+      });
     });
   }
-
-  function restoreCustom() { loadCustom().forEach(function (e) { addCustomEvent(e, false); }); }
-
   /* ============================================================
      NAV: scrolled state, mobile panel, active section
      ============================================================ */
@@ -918,7 +1418,9 @@
   }
 
   /* ============================================================
-     LOGIN (member / host / moderator demo sign-in)
+     ACCOUNTS — real registration and sign-in against /api/auth/*.
+     The browser only keeps the HttpOnly session cookie set by the
+     server; no account details or passwords are stored in localStorage.
      ============================================================ */
   var ROLE = {
     member: { sub: 'login.subMember', hint: 'login.hintMember', submit: 'login.submitMember', done: 'login.doneMember', cta: 'login.ctaMember', label: 'role.member', href: '#events' },
@@ -928,21 +1430,14 @@
   var modal = $('loginModal');
   var loginCard = modal ? modal.querySelector('.login') : null;
   var loginForm = $('loginForm');
+  var loginErr = $('loginErr');
   var fields = {
-    name: { el: $('loginName'), err: $('errName'), key: 'login.errName', test: function (v) { return v.trim().length >= 2; } },
+    name: { el: $('loginName'), err: $('errName'), key: 'login.errName', test: function (v) { return v.trim().length >= 2 && v.trim().length <= 60; } },
     email: { el: $('loginEmail'), err: $('errEmail'), key: 'login.errEmail', test: function (v) { return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v.trim()); } },
-    pass: { el: $('loginPass'), err: $('errPass'), key: 'login.errPass', test: function (v) { return v.length >= 6; } }
+    pass: { el: $('loginPass'), err: $('errPass'), key: 'login.errPass', test: function (v) { return state.authMode === 'signup' ? (v.length >= 8 && v.length <= 200) : v.length >= 1; } }
   };
   var passToggle = $('passToggle');
   var lastFocus = null;
-
-  function loadUser() {
-    try {
-      var u = JSON.parse(load('gather-user') || 'null');
-      if (u && typeof u.name === 'string' && typeof u.email === 'string' && ROLE[u.role]) return u;
-    } catch (e) {}
-    return null;
-  }
 
   function paintEye() {
     if (!passToggle) return;
@@ -971,20 +1466,59 @@
     var cta = $('loginDoneCta');
     cta.textContent = t(r.cta);
     cta.setAttribute('href', r.href);
+    var lo = $('logoutBtn');
+    if (lo) lo.textContent = t('login.logout');
+  }
+
+  function paintLoginNotice() {
+    if (!loginErr) return;
+    var key = state.loginNotice;
+    loginErr.hidden = !key;
+    loginErr.textContent = key ? t(key) : '';
   }
 
   function paintRole() {
     if (!loginCard) return;
     var r = ROLE[state.role] || ROLE.member;
+    var signup = state.authMode === 'signup';
     loginCard.dataset.role = state.role;
+    loginCard.dataset.authmode = state.authMode;
     $$('.role', loginCard).forEach(function (b) {
       var on = b.dataset.role === state.role;
       b.setAttribute('aria-selected', String(on));
+      b.setAttribute('aria-disabled', String(signup && b.dataset.role === 'moderator'));
       b.tabIndex = on ? 0 : -1;
     });
-    $('loginSub').textContent = t(r.sub);
-    $('roleHintText').textContent = t(r.hint);
-    $('loginSubmitText').textContent = t(r.submit);
+    $$('.auth-tab', loginCard).forEach(function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.authmode === state.authMode));
+    });
+    $('loginTitle').textContent = t(signup ? 'login.titleSignup' : 'login.title');
+    $('loginSub').textContent = signup ? t('login.subSignup') : t(r.sub);
+    $('roleHintText').textContent = signup
+      ? t(state.role === 'host' ? 'login.hintHostSignup' : 'login.hintMemberSignup')
+      : t(r.hint);
+    if (fields.name.el) {
+      fields.name.el.disabled = !signup;
+      fields.name.el.setAttribute('autocomplete', signup ? 'name' : 'off');
+    }
+    if (fields.pass.el) {
+      fields.pass.el.setAttribute('autocomplete', signup ? 'new-password' : 'current-password');
+    }
+    $$('.field-name', loginCard).forEach(function (el) {
+      if (signup) el.removeAttribute('aria-hidden'); else el.setAttribute('aria-hidden', 'true');
+    });
+    var submit = $('loginSubmit');
+    var submitText = $('loginSubmitText');
+    if (submit) {
+      submit.disabled = !!state.loginPending;
+      submit.setAttribute('aria-busy', String(!!state.loginPending));
+    }
+    if (submitText) {
+      submitText.textContent = state.loginPending
+        ? t(signup ? 'login.creating' : 'login.loggingIn')
+        : t(signup ? (state.role === 'host' ? 'login.createHost' : 'login.createMember') : r.submit);
+    }
+    paintLoginNotice();
     paintEye();
     renderDone();
   }
@@ -1003,29 +1537,51 @@
       $('loginBtnText').textContent = t('navLogin');
       btn.setAttribute('aria-label', t('navLogin'));
     }
+    var orgAuth = $('orgAuth');
+    if (orgAuth) orgAuth.hidden = !!state.user;
     fillOrganizer();
   }
 
   function setFieldError(key, on) {
     var f = fields[key];
-    if (!f.el) return;
+    if (!f || !f.el) return;
     var field = f.el.closest('.field');
     if (field) field.classList.toggle('invalid', on);
     f.el.setAttribute('aria-invalid', String(on));
-    if (f.err) f.err.textContent = on ? t(f.key) : '';
+    if (f.err) {
+      var errKeyName = (key === 'pass' && state.authMode !== 'signup') ? 'login.errPassLogin' : f.key;
+      f.err.textContent = on ? t(errKeyName) : '';
+    }
   }
   function clearErrors() {
     Object.keys(fields).forEach(function (k) { setFieldError(k, false); });
   }
+  function clearNotice() {
+    state.loginNotice = '';
+    paintLoginNotice();
+  }
 
-  function openLogin(role) {
+  function setAuthMode(mode) {
+    state.authMode = mode === 'signup' ? 'signup' : 'login';
+    if (state.authMode === 'signup' && state.role === 'moderator') state.role = 'member';
+    clearErrors();
+    clearNotice();
+    paintRole();
+  }
+
+  function openLogin(role, mode, noticeKey) {
     if (!modal) return;
     lastFocus = document.activeElement;
     if (state.user) {
       state.role = state.user.role;
-    } else if (role && ROLE[role]) {
-      state.role = role;
+      state.authMode = 'login';
+    } else {
+      state.authMode = mode === 'signup' ? 'signup' : 'login';
+      if (role && ROLE[role]) state.role = role;
+      if (state.authMode === 'signup' && state.role === 'moderator') state.role = 'member';
     }
+    state.loginNotice = noticeKey || '';
+    state.loginPending = false;
     clearErrors();
     paintRole();
     modal.classList.add('open');
@@ -1035,7 +1591,7 @@
     setMenu(false);
     window.setTimeout(function () {
       if (!modal.classList.contains('open')) return;
-      var target = state.user ? $('loginDoneCta') : loginCard;
+      var target = state.user ? $('loginDoneCta') : (state.authMode === 'signup' && fields.name.el ? fields.name.el : fields.email.el);
       if (target) target.focus({ preventScroll: true });
     }, 70);
   }
@@ -1054,16 +1610,30 @@
     var loginBtn = $('loginBtn');
     if (loginBtn) loginBtn.addEventListener('click', function () { openLogin(); });
     $$('[data-open-login]').forEach(function (el) {
-      el.addEventListener('click', function (e) { e.preventDefault(); openLogin(el.dataset.openLogin); });
+      el.addEventListener('click', function (e) {
+        e.preventDefault();
+        openLogin(el.dataset.openLogin, el.dataset.openMode || 'login');
+      });
     });
     $$('[data-close-login]', modal).forEach(function (el) { el.addEventListener('click', closeLogin); });
 
+    $$('.auth-tab', loginCard).forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (state.loginPending) return;
+        setAuthMode(b.dataset.authmode);
+        var target = state.authMode === 'signup' ? fields.name.el : fields.email.el;
+        if (target) target.focus({ preventScroll: true });
+      });
+    });
+
     $$('.role', loginCard).forEach(function (b, i, arr) {
       b.addEventListener('click', function () {
+        if (state.authMode === 'signup' && b.dataset.role === 'moderator') return;
         state.role = b.dataset.role;
         paintRole();
       });
       b.addEventListener('keydown', function (e) {
+        if (state.authMode === 'signup') return;
         var keys = ['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown', 'Home', 'End'];
         if (keys.indexOf(e.key) === -1) return;
         e.preventDefault();
@@ -1094,45 +1664,105 @@
       if (!f.el) return;
       f.el.addEventListener('input', function () {
         var wrap = f.el.closest('.field');
-        if (wrap && wrap.classList.contains('invalid') && f.test(f.el.value)) setFieldError(k, false);
+        if (wrap && wrap.classList.contains('invalid') && f.test(f.el.value)) {
+          setFieldError(k, false);
+          if (k === 'pass' && state.loginNotice) clearNotice();
+        }
+        if (state.loginNotice && state.loginNotice !== 'cardErrAuth') clearNotice();
       });
     });
 
     if (loginForm) {
       loginForm.addEventListener('submit', function (e) {
         e.preventDefault();
+        if (state.loginPending) return;
+        var signup = state.authMode === 'signup';
         var firstBad = null;
-        Object.keys(fields).forEach(function (k) {
+        ['name', 'email', 'pass'].forEach(function (k) {
+          if (k === 'name' && !signup) { setFieldError('name', false); return; }
           var f = fields[k], ok = f.test(f.el.value);
           setFieldError(k, !ok);
           if (!ok && !firstBad) firstBad = f.el;
         });
         if (firstBad) { firstBad.focus(); return; }
-        state.user = {
-          name: fields.name.el.value.trim().replace(/\s+/g, ' '),
-          email: fields.email.el.value.trim(),
-          role: state.role
-        };
-        store('gather-user', JSON.stringify(state.user));
-        loginForm.reset();
-        if (fields.pass.el.type === 'text') { fields.pass.el.type = 'password'; paintEye(); }
-        clearErrors();
-        paintUser();
-        renderDone();
-        var cta = $('loginDoneCta');
-        if (cta) cta.focus({ preventScroll: true });
+        state.loginPending = true;
+        state.loginNotice = '';
+        paintRole();
+        var payload = { email: fields.email.el.value.trim(), password: fields.pass.el.value };
+        if (signup) {
+          payload.name = fields.name.el.value.trim().replace(/\s+/g, ' ');
+          payload.role = state.role === 'host' ? 'host' : 'member';
+        }
+        var req = signup ? api('POST', '/api/auth/register', payload) : api('POST', '/api/auth/login', payload);
+        req.then(function (data) {
+          state.loginPending = false;
+          state.user = data.user;
+          state.role = data.user.role;
+          state.authMode = 'login';
+          state.loginNotice = '';
+          loginForm.reset();
+          if (fields.pass.el.type === 'text') fields.pass.el.type = 'password';
+          clearErrors();
+          paintUser();
+          paintRole();
+          refreshEvents({ silent: true });
+          var cta = $('loginDoneCta');
+          if (cta) cta.focus({ preventScroll: true });
+        }, function (err) {
+          state.loginPending = false;
+          if (err.fields) {
+            var first = null;
+            Object.keys(err.fields).forEach(function (k) {
+              var fk = k === 'password' ? 'pass' : k;
+              if (fields[fk] && fields[fk].el) {
+                setFieldError(fk, true);
+                if (!first) first = fields[fk].el;
+              }
+            });
+            if (err.fields.role || !first) state.loginNotice = err.fields.role ? 'login.errRole' : 'errGeneric';
+            paintRole();
+            if (first) first.focus();
+            return;
+          }
+          state.loginNotice = errKey(err);
+          paintRole();
+          if (signup && err.code === 'email_taken' && fields.email.el) {
+            /* red outline on the email field, but a single copy of the message (the alert banner) */
+            setFieldError('email', true);
+            if (fields.email.err) fields.email.err.textContent = '';
+            fields.email.el.focus({ preventScroll: true });
+          }
+        });
       });
     }
 
     var logoutBtn = $('logoutBtn');
     if (logoutBtn) {
       logoutBtn.addEventListener('click', function () {
-        state.user = null;
-        store('gather-user', null);
-        paintUser();
-        renderDone();
-        clearErrors();
-        if (fields.name.el) fields.name.el.focus({ preventScroll: true });
+        if (logoutBtn.disabled) return;
+        var old = state.user;
+        logoutBtn.disabled = true;
+        api('POST', '/api/auth/logout', {}).then(function () {
+          state.user = null;
+          state.role = 'member';
+          state.authMode = 'login';
+          state.loginNotice = '';
+          if (loginForm) loginForm.reset();
+          if (fields.pass.el && fields.pass.el.type === 'text') { fields.pass.el.type = 'password'; paintEye(); }
+          clearErrors();
+          if (old) {
+            var nm = $('evOrg');
+            if (nm && nm.value.trim() === old.name) setOrgValue('evOrg', '');
+          }
+          if (orgState.editId) { resetOrgForm(); }
+          paintUser();
+          paintRole();
+          refreshEvents({ silent: true });
+          if (fields.email.el) fields.email.el.focus({ preventScroll: true });
+        }, function (err) {
+          state.loginNotice = errKey(err);
+          paintRole();
+        }).then(function () { logoutBtn.disabled = false; });
       });
     }
 
@@ -1140,7 +1770,7 @@
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeLogin(); return; }
       if (e.key !== 'Tab') return;
       var focusables = $$('button, a[href], input', modal).filter(function (el) {
-        return el.tabIndex >= 0 && !el.disabled && el.offsetParent !== null && !el.closest('[hidden]');
+        return el.tabIndex >= 0 && !el.disabled && el.offsetParent !== null && !el.closest('[hidden]') && getComputedStyle(el).display !== 'none';
       });
       if (!focusables.length) { e.preventDefault(); loginCard.focus(); return; }
       var first = focusables[0], last = focusables[focusables.length - 1];
@@ -1152,15 +1782,15 @@
       }
     });
   }
-
   /* ============================================================
-     EVENT SHEET — details, event group chat, private host chat
-     Front-end demo: chats live in this browser (localStorage).
+     EVENT SHEET — details, owner edit/cancel, and browser-local
+     demo chats (group + private host chat). Chat messages live in
+     localStorage under gather-chats and are labelled as demo in the UI.
      ============================================================ */
   var evModal = $('evModal');
   var evSheet = $('evSheet');
   var evSheetBody = $('evSheetBody');
-  var evUi = { li: null, mode: '', lastFocus: null };
+  var evUi = { li: null, mode: '', lastFocus: null, confirmCancel: false, cancelTimer: 0, busy: false, error: '' };
   var chatPending = {};
 
   function chatSeeds(li, mode) {
@@ -1172,7 +1802,7 @@
     }
     out.push({ who: 'sys', text: t('chatJoined') });
     out.push({ who: 'host', text: t('chatSeedHost', { title: info.title }) });
-    var others = Math.max(0, +li.dataset.taken - (li._seats || 0));
+    var others = Math.max(0, (+li._ev.taken || 0) - seatsOf(li));
     if (others >= 1) out.push({ who: 'm1', text: t('chatSeedM1') });
     if (others >= 2) out.push({ who: 'm2', text: t('chatSeedM2') });
     return out;
@@ -1283,7 +1913,7 @@
     var chat = chatFor(li, mode, true);
     var who = 'host';
     if (mode === 'group') {
-      var others = Math.max(0, +li.dataset.taken - (li._seats || 0));
+      var others = Math.max(0, (+li._ev.taken || 0) - seatsOf(li));
       var seq = others >= 2 ? ['host', 'm1', 'm2'] : (others >= 1 ? ['host', 'm1'] : ['host']);
       var turn = 0;
       (chat.msgs || []).forEach(function (m) { if (m && m.who === 'you') turn++; });
@@ -1296,6 +1926,9 @@
     window.setTimeout(function () {
       var cur = chatPending[key];
       if (cur) { cur.n--; if (cur.n <= 0) delete chatPending[key]; }
+      /* the game may have been cancelled or removed while the reply was "typing":
+         never recreate a browser-local chat for a game that is no longer on the board */
+      if (!li._ev || !liById(li._ev.id)) { updateChatTyping(); return; }
       var ch = chatFor(li, mode, true);
       var reply = { who: who, text: t(who === 'host' ? 'chatAutoHost' : 'chatAutoMember') };
       ch.msgs.push(reply);
@@ -1325,43 +1958,123 @@
     input.focus({ preventScroll: true });
   }
 
+  function setSheetMode(mode) {
+    if (!evUi.li || !evUi.mode) return;
+    if (mode === 'group') {
+      if (!isJoined(evUi.li)) return;
+      var ch = chatFor(evUi.li, 'group', true);
+      if (!ch.joined) { ch.joined = true; saveChats(); paint(evUi.li); }
+    }
+    evUi.mode = mode;
+    evUi.error = '';
+    renderEventSheet();
+    window.setTimeout(function () {
+      if (!evModal || !evModal.classList.contains('open')) return;
+      var input = $('chatInput');
+      if (input) input.focus({ preventScroll: true });
+      else if (evSheet) evSheet.focus({ preventScroll: true });
+    }, 60);
+  }
+
+  function resetCancelConfirm() {
+    evUi.confirmCancel = false;
+    if (evUi.cancelTimer) { window.clearTimeout(evUi.cancelTimer); evUi.cancelTimer = 0; }
+  }
+
+  function cancelOwnedEvent(li) {
+    if (!li || !li._ev || evUi.busy) return;
+    var id = li._ev.id;
+    evUi.busy = true;
+    evUi.error = '';
+    renderEventSheet();
+    api('DELETE', '/api/events/' + encodeURIComponent(id)).then(function () {
+      evUi.busy = false;
+      resetCancelConfirm();
+      var cur = liById(id);
+      var sport = (li._ev && li._ev.sport) || '';
+      closeEventSheet();
+      if (cur) removeCard(cur);
+      applyFilter(true);
+      flashEv('evCancelled', { sport: sport }, false, 7000);
+      refreshEvents({ silent: true });
+    }, function (err) {
+      evUi.busy = false;
+      resetCancelConfirm();
+      if (isAuthErr(err)) {
+        state.user = null;
+        paintUser();
+        closeEventSheet();
+        openLogin('host', 'login', 'cardErrAuth');
+        return;
+      }
+      if (err.code === 'event_not_found') {
+        closeEventSheet();
+        var gone = liById(id);
+        if (gone) removeCard(gone);
+        applyFilter(true);
+        refreshEvents({ silent: true });
+        return;
+      }
+      evUi.error = errKey(err);
+      renderEventSheet();
+    });
+  }
+
   function renderEventSheet() {
     if (!evSheet || !evSheetBody || !evUi.li || !evUi.mode) return;
     var li = evUi.li, mode = evUi.mode;
+    var e = li._ev;
+    if (!e) return;
     var prevInput = $('chatInput');
     var draft = prevInput ? prevInput.value : '';
     var info = evInfo(li);
-    var on = li.querySelector('.join').getAttribute('aria-pressed') === 'true';
-    var joined = on && !li.classList.contains('is-wait');
-    var seats = li._seats || 0;
+    var joined = isJoined(li);
+    var waitlisted = isWaitOf(li);
+    var seats = seatsOf(li);
     var chG = chatFor(li, 'group', false);
     var inChat = !!(chG && chG.joined);
     var hostName = info.host || t('chatHostTag');
     var html = '';
     evSheet.dataset.mode = mode;
     if (mode === 'details') {
-      var spotsEl = li.querySelector('.spots b');
-      var spots = spotsEl ? spotsEl.textContent : '';
-      var status = joined && seats > 0 ? t('joinedWith', { n: seats }) : (li.classList.contains('is-wait') ? t('onWait') : t('evStatusNone'));
-      var about = info.custom ? (info.desc || t('evNoDesc')) : (info.extra || info.desc || t('evNoDesc'));
+      var left = Math.max(0, (+e.cap || 0) - (+e.taken || 0));
+      var spots = left > 0 ? t('left', { left: left, cap: e.cap }) : t('full', { cap: e.cap });
+      var status = joined ? t('joinedWith', { n: seats }) : (waitlisted ? t('onWait') : t('evStatusNone'));
+      var about = e.desc || t('evNoDesc');
       var fact = function (k, v) {
         return '<div class="evfact"><dt>' + esc(t(k)) + '</dt><dd>' + esc(v || '—') + '</dd></div>';
       };
+      var actions = '';
+      if (joined) {
+        actions += '<button class="btn btn-blue" type="button" data-sheet-act="group"><svg aria-hidden="true"><use href="#i-chat"/></svg><span>' + esc(t(inChat ? 'openChat' : 'joinChat')) + '</span></button>';
+      }
+      actions += '<button class="btn btn-line" type="button" data-sheet-act="host"><svg aria-hidden="true"><use href="#i-chat"/></svg><span>' + esc(t('chatHost')) + '</span></button>';
+      var owner = '';
+      if (e.isMine) {
+        owner =
+          '<div class="evsheet-owner">' +
+            '<span class="evsheet-owner-k">' + esc(t('evOwnerLabel')) + '</span>' +
+            '<div class="evsheet-owner-actions">' +
+              '<button class="btn btn-line" type="button" data-sheet-act="edit"><svg aria-hidden="true"><use href="#i-edit"/></svg><span>' + esc(t('editGame')) + '</span></button>' +
+              '<button class="btn btn-danger-line" type="button" data-sheet-act="cancel"' + (evUi.busy ? ' disabled' : '') + '><svg aria-hidden="true"><use href="#i-trash"/></svg><span>' + esc(t(evUi.confirmCancel ? 'cancelConfirm' : (evUi.busy ? 'cancelling' : 'cancelGame'))) + '</span></button>' +
+            '</div>' +
+          '</div>';
+      }
       html +=
         '<span class="eyebrow"><i aria-hidden="true"></i><span>' + esc(info.sport || t('aboutEvent')) + '</span></span>' +
-        '<h2 class="evsheet-title" id="evSheetTitle">' + esc(info.title) + '</h2>' +
+        '<h2 class="evsheet-title" id="evSheetTitle" dir="auto">' + esc(info.title) + '</h2>' +
         '<p class="evsheet-sub">' + esc(info.when) + '</p>' +
+        ((+e.waitlistCount || 0) > 0 && !joined ? '<p class="evwait">' + esc(t('waitlistCount', { n: e.waitlistCount })) + '</p>' : '') +
         '<dl class="evfacts">' +
           fact('evHostLabel', hostName) +
           fact('evPlaceLabel', info.place) +
           fact('evPlacesLabel', spots) +
           fact('evStatusLabel', status) +
         '</dl>' +
-        '<div class="evabout"><h3>' + esc(t('aboutEvent')) + '</h3><p>' + esc(about) + '</p></div>' +
-        '<div class="evsheet-actions">' +
-          (joined ? '<button class="btn btn-blue" type="button" data-sheet-act="group"><svg aria-hidden="true"><use href="#i-chat"/></svg><span>' + esc(t(inChat ? 'openChat' : 'joinChat')) + '</span></button>' : '') +
-          '<button class="btn btn-line" type="button" data-sheet-act="host"><svg aria-hidden="true"><use href="#i-chat"/></svg><span>' + esc(t('chatHost')) + '</span></button>' +
-        '</div>';
+        '<div class="evabout"><h3>' + esc(t('aboutEvent')) + '</h3><p dir="auto">' + esc(about) + '</p></div>' +
+        '<div class="evsheet-actions">' + actions + '</div>' +
+        owner +
+        (evUi.error ? '<p class="sheet-err" role="alert">' + esc(t(evUi.error)) + '</p>' : '');
     } else {
       var isGroup = mode === 'group';
       var eyebrow = t(isGroup ? 'chatGroupEyebrow' : 'chatHostEyebrow');
@@ -1374,7 +2087,7 @@
       }
       html +=
         '<span class="eyebrow"><i aria-hidden="true"></i><span>' + esc(eyebrow) + '</span></span>' +
-        '<h2 class="evsheet-title" id="evSheetTitle">' + esc(info.title) + '</h2>' +
+        '<h2 class="evsheet-title" id="evSheetTitle" dir="auto">' + esc(info.title) + '</h2>' +
         '<p class="evsheet-sub">' + esc(sub) + '</p>' +
         '<div class="chat">' +
           '<div class="chat-log" id="chatLog" role="log" aria-live="polite" aria-label="' + esc(eyebrow) + '" tabindex="0"></div>' +
@@ -1389,7 +2102,36 @@
     }
     evSheetBody.innerHTML = html;
     $$('[data-sheet-act]', evSheetBody).forEach(function (b) {
-      b.addEventListener('click', function () { setSheetMode(b.dataset.sheetAct); });
+      b.addEventListener('click', function () {
+        var act = b.dataset.sheetAct;
+        if (act === 'edit') {
+          var target = evUi.li;
+          resetCancelConfirm();
+          closeEventSheet();
+          startEditEvent(target);
+          return;
+        }
+        if (act === 'cancel') {
+          if (evUi.busy) return;
+          if (!evUi.confirmCancel) {
+            evUi.confirmCancel = true;
+            if (evUi.cancelTimer) window.clearTimeout(evUi.cancelTimer);
+            evUi.cancelTimer = window.setTimeout(function () {
+              evUi.cancelTimer = 0;
+              evUi.confirmCancel = false;
+              if (evModal && evModal.classList.contains('open') && evUi.mode === 'details') renderEventSheet();
+            }, 4000);
+            renderEventSheet();
+            var again = evSheetBody.querySelector('[data-sheet-act="cancel"]');
+            if (again) again.focus({ preventScroll: true });
+            return;
+          }
+          resetCancelConfirm();
+          cancelOwnedEvent(evUi.li);
+          return;
+        }
+        setSheetMode(act);
+      });
     });
     if (mode !== 'details') {
       var input = $('chatInput'), form = $('chatForm');
@@ -1399,37 +2141,23 @@
     }
   }
 
-  function setSheetMode(mode) {
-    if (!evUi.li || !evUi.mode) return;
-    if (mode === 'group') {
-      if (!evUi.li.classList.contains('is-joined')) return;
-      var ch = chatFor(evUi.li, 'group', true);
-      if (!ch.joined) { ch.joined = true; saveChats(); paint(evUi.li); }
-    }
-    evUi.mode = mode;
-    renderEventSheet();
-    window.setTimeout(function () {
-      if (!evModal || !evModal.classList.contains('open')) return;
-      var input = $('chatInput');
-      if (input) input.focus({ preventScroll: true });
-      else if (evSheet) evSheet.focus({ preventScroll: true });
-    }, 60);
-  }
-
   function openEventSheet(li, mode, fromEl) {
     if (!evModal || !evSheet || !evSheetBody) return;
     closeAllMenus();
     mode = mode || 'details';
     if (mode === 'group') {
-      if (!li.classList.contains('is-joined')) {
+      if (!isJoined(li)) {
         mode = 'details';
       } else {
         var ch = chatFor(li, 'group', true);
         if (!ch.joined) { ch.joined = true; saveChats(); paint(li); }
       }
     }
+    resetCancelConfirm();
     evUi.li = li;
     evUi.mode = mode;
+    evUi.error = '';
+    evUi.busy = false;
     evUi.lastFocus = fromEl || document.activeElement;
     renderEventSheet();
     evModal.classList.add('open');
@@ -1452,6 +2180,9 @@
     var f = evUi.lastFocus;
     evUi.li = null;
     evUi.mode = '';
+    evUi.error = '';
+    evUi.busy = false;
+    resetCancelConfirm();
     if (!(modal && modal.classList.contains('open'))) {
       document.body.classList.remove('modal-open');
       if (!introVisible) setBackgroundInert(false);
@@ -1499,11 +2230,15 @@
     $$('.lang button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.lang === lang)); });
     items.forEach(paint);
     if (evModal && evModal.classList.contains('open')) renderEventSheet();
-    updateCount();
-    if (state.emailSent) $('thanks').textContent = t('thanks', { email: state.emailSent });
+    if (lastStats) paintStats(lastStats);
+    paintHost();
     paintOrgMsg();
     paintUser();
     paintRole();
+    updateCount();
+    renderEvState();
+    paintEvFlash();
+    /* re-label generic empty/error chrome, not data */
     paintIntroCopy(state.shot);
     store('gather-lang', lang);
   }
@@ -1514,7 +2249,6 @@
       setMenu(false);
     });
   });
-
   /* ============================================================
      INTRO FILM — 2 seconds of flashing sports photos, then the
      last frame becomes the logo pill (no balls)
@@ -1764,12 +2498,26 @@
      BOOT
      ============================================================ */
   function boot() {
-    state.user = loadUser();
-    if (state.user) state.role = state.user.role;
-    restoreCustom();
     var saved = load('gather-lang');
     var nl = (navigator.language || 'en').slice(0, 2);
+    state.role = 'member';
     apply(I18N[saved] ? saved : (I18N[nl] ? nl : 'en'));
+    paintUser();
+    paintRole();
+    paintHost();
+    paintOrgMsg();
+    /* no sample rows: the schedule comes from the shared server database */
+    refreshEvents();
+    /* restore a signed-in session from the HttpOnly cookie, if there is one */
+    api('GET', '/api/auth/me').then(function (data) {
+      if (data && data.user) {
+        state.user = data.user;
+        state.role = data.user.role;
+        paintUser();
+        paintRole();
+        refreshEvents({ silent: true });
+      }
+    }, function () { /* signed out, or the API is unreachable: keep the signed-out view */ });
     runIntro();
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

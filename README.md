@@ -1,67 +1,350 @@
-# GATHER — sports community website (redesign)
+# GATHER - shared sports community app (Round 8)
 
-A polished, welcoming one-page site for **GATHER**, the local sports community in Msaken, Tunisia.
-Open `index.html` directly in a browser — no build step or server needed. Everything is local.
+GATHER is the local sports community site for **Msaken, Tunisia**: a one-page marketing front door (opening film, hero, sports, how it works, host form) plus a **working shared schedule** where real accounts publish games, join with friends, wait for a place, edit or cancel their own games, and request the host guide by email.
 
-## What is in this folder
+Round 8 turned the static prototype into a full-stack app:
 
-| File | Purpose |
+- **Static frontend** at the project root (`index.html`, `assets/`) - no build step.
+- **One Node API** (`api/index.js` -> `api/_server/app.js`) that runs both as a Vercel Function and inside the local dev server.
+- **Postgres** for accounts, sessions, games, places and email-request records. Local development without a database URL uses an embedded Postgres (PGlite) that behaves the same way.
+- **Server-side email notifications** through [Resend](https://resend.com). Every request is stored first, then delivered, then marked `sent`, `captured` or `failed`. The API key never reaches the browser.
+
+> **No sample games and no fake accounts are shipped.** A fresh database shows the empty state ("No games on the board yet") until someone registers and publishes a game.
+
+---
+
+## 1. What is in this folder
+
+| Path | Purpose |
 | --- | --- |
-| `index.html` | Page markup: opening film, hero, sports accordion, weekly games, how it works, hosting form, footer, login dialog, event sheet (details + chats). |
-| `assets/styles.css` | All styling: design tokens, layout, responsive breakpoints (desktop → tablet → phone), RTL support, the 3D motion layer (tilt, parallax, reveals), join menu, event sheet & chat, reduced-motion rules. |
-| `assets/i18n.js` | EN / FR / AR dictionaries (`window.I18N`). |
-| `assets/app.js` | Intro sequence, language switcher, sports accordion, event filters, join menu (party size) & waitlist, event details sheet, demo group/host chat, host form, login dialog, nav behaviour, 3D motion layer (pointer depth, tilt + glare, magnetic buttons, scroll reveals/parallax). |
-| `assets/fonts.css` | The original embedded fonts (Big Shoulders, Figtree, Fraunces, Kufi, Naskh Sans), carried over unchanged. Fraunces is no longer referenced by the stylesheet. |
-| `assets/*.jpg` | Photography used across the page (see credits below). |
-| `gather.html` | Optional **single-file build**: the whole site (CSS, fonts, scripts, all 11 photos) inlined into one self-contained, downloadable HTML file. Works offline anywhere, no folder needed. |
+| `index.html` | Page markup: intro film, hero, sports accordion, weekly games shell, how it works, host form, organizer builder, footer, login/registration dialog, event sheet. Loads `assets/boot.js`, `assets/i18n.js`, `assets/app.js`. |
+| `assets/styles.css` | Design tokens, layout, responsive breakpoints, RTL, 3D motion layer and all Round 8 styles (event states, auth dialog tabs/roles, edit mode, owner tools, toast, etc.). |
+| `assets/app.js` | Whole frontend: API client, live schedule from `/api/events`, auth dialog (log in / create account), join menu, waitlist, event sheet with owner tools, demo chats, organizer builder (create/edit/cancel), host email form, language switch, motion layer. |
+| `assets/i18n.js` | EN / FR / AR dictionaries (`window.I18N`). On first visit the page follows the browser language when it is French or Arabic, otherwise English; the chosen language is kept in `localStorage` under `gather-lang`. |
+| `assets/boot.js` | Tiny external script that adds the `js` class to `<html>` so the CSP can stay `script-src 'self'` with no inline scripts. |
+| `assets/fonts.css`, `assets/*.jpg` | Embedded fonts and Pexels photography (credits at the bottom). |
+| `api/index.js` | Vercel Function entry point: exports the Node `(req, res)` handler. |
+| `api/_server/app.js` | API router: auth, events, join/waitlist, email request, health. |
+| `api/_server/config.js` | Environment-driven settings (database URL chain, email mode, limits, moderator list). |
+| `api/_server/db.js` | Database handle: Postgres through `pg` when `DATABASE_URL` (or fallback) is set; PGlite locally; 503 `db_not_configured` in a deployed runtime without a database URL. |
+| `api/_server/auth.js` | scrypt password hashing, hashed session tokens, cookie helpers, `requireAuth`. |
+| `api/_server/events.js` | Shared events service: list, get, create, update, delete, join (transaction with row lock), waitlist, leave. |
+| `api/_server/email.js` | Notification builder, capture mode, Resend delivery, request audit rows. |
+| `api/_server/http.js`, `validate.js`, `rate.js`, `migrations.js` | JSON responses/errors, body limit, same-origin check, field validation, in-memory rate limits, SQL migration runner. |
+| `db/migrations/001_init.sql` | Initial schema: `users`, `sessions`, `events`, `event_participants`, `email_requests`. |
+| `scripts/dev-server.js` | Local server: static files + `/api/*` through the same handler Vercel uses. Blocks private paths, adds CSP/security headers. |
+| `scripts/migrate.js` | `npm run db:migrate` - applies `db/migrations/*.sql` to the database in `DATABASE_URL`. |
+| `scripts/load-env.js` | Minimal `.env` loader for local dev and migration (real environment variables always win). |
+| `tests/api.test.js`, `tests/helpers.js` | 20 API tests running against in-memory PGlite and a local mock Resend server. |
+| `vercel.json`, `.vercelignore`, `.env.example`, `.gitignore` | Deployment config and environment template. |
+| `gather.html` | Optional single-file offline snapshot of the site (CSS, fonts, scripts and photos inlined). **It has no API**: open it to preview the design; accounts, games and email requests need the server. |
 
-## Highlights
+---
 
-- **Opening film** — about 2 seconds: football → padel → basketball → running & cycling photos flash past, then the last frame becomes the collage pill of the GATHER logo. No balls, just fast cuts with a light flash. A **Skip intro** button (or `Esc`) is always available; skipped automatically for visitors who prefer reduced motion.
-- **Elongated GA—THER wordmark** kept on every screen size, with a clean plain **GATHER** wordmark (no dot) in the nav, footer, intro and login art. On phones it stacks as GA / full-width pill / THER. The pill is a live collage of people playing football, padel, basketball and running. The **Find a game** and **Host a game** buttons sit centred directly under the wordmark, with the "Free to join · No membership needed" note beneath them.
-- **Readable navigation** — a soft frosted bar sits over the page while scrolling, with a sliding underline for the section in view. On phones it becomes an opaque drop-down panel with the language switcher inside.
-- **Three separate login paths** — Member, Host, Moderator — each with its own icon, description, hint and post-login panel. Demo only: the account is saved in `localStorage` (`gather-user`), never sent anywhere. Validation messages are translated and announced.
-- **Weekly games** — five sample listings; click **Join** to choose how many people are coming, leave the game, or join the waitlist when a game is full. Spots, progress bar and the "Results" counter update instantly.
-- **Join as a group** — on any open game, pressing *Join* opens a small menu ("How many joining?") listing *Just me · 1 place* up to as many places as are left (12 shown at once, the list scrolls for larger games). Choosing a number books that many places at once; the card shows a "You're in · N" pill and the button turns to "You're in" (a full game keeps its one-tap *Join waitlist*). Pressing it again releases every place you booked. The menu is keyboard-navigable (↑ ↓ ← →, Home End, number keys 1–9 jump straight to that party size, Enter, Esc) and closes on outside click, scroll or resize.
-- **Event details, group chat & host chat** — a slim action strip under every card (sample and organizer-created games alike):
-  - **Details** opens the event sheet with the sport, title, when, host, place, places left, your booking status and an "About this event" description (each sample game has its own text; custom games show their description or a friendly "no details yet" note).
-  - **Join event chat** appears as soon as you are in a game (it pulses once to draw the eye) and opens a group conversation with the organizer and other players; once opened it becomes **Open event chat**. The group is only offered after joining.
-  - **Chat with host** is always available and opens a private one-to-one chat with that game's organizer.
-  - Chats are a front-end demo: a welcome from the host (and other players when the game has them) is followed by your messages with a short "is typing…" indicator and an automatic reply. Everything is stored in this browser (`gather-chats`) and restored on reload; message text is inserted as plain text, never HTML.
-  - The sheet works like the login dialog: focus moves into it, `Tab` stays inside, `Esc`/backdrop/× close it and return focus to the button you came from. On phones it becomes a bottom sheet.
-- **Organizer event builder** — at the bottom of the *Host a game* section: publish a game in **any sport** (type or pick one — tennis, basketball, swimming, hiking, Arabic names, anything). New sports automatically get their own filter chip, the event goes live at the top of *This week*, and saved events persist in the browser (`gather-custom-events`, up to 12). Logged-in hosts have their name and email prefilled.
-- **Sports panels** — four photo panels; collapsed panels show the name reading bottom-to-top with a plus button; opening one expands it and reveals a shortcut that filters the games list.
-- **Depth & motion** — a lightweight 3D layer built into the same CSS and JavaScript (no libraries):
-  - the hero wordmark, logo pill, meta rows and subtle background glows lean toward the cursor with a soft lag; the pill tilts in perspective, floats gently when idle, and its collage photos drift inside it;
-  - scrolling out of the hero plays a layered exit: GA and THER drift apart and lift, the pill tips back and recedes, the meta row, the centred hero buttons and the footer row lift and dissolve, while the background softens for a cross-dissolve into the next section;
-  - event cards, how-it-works steps, sport panels and the organizer builder tilt toward the pointer with a soft light spot that follows it; the active sport photo drifts with both pointer and scroll, and numerals, icons and step badges move on their own depth plane for a few extra pixels of parallax;
-  - buttons, chips and the login button drift a few pixels toward the cursor (magnetic lean) and lift on hover;
-  - section headings rise in from depth and cards glide up as they scroll into view; across the sports list, weekly games, dark *How it works* / *Host* bands and the footer, headings lead, supporting copy lags and inner layers slide at different rates, while a thin reading-progress hairline grows along the bottom of the nav; the footer brand and link columns reveal in a short staggered sequence;
-  - the login dialog and event sheet open with a slight 3D lift, and touch screens get press feedback instead of hover tilt.
-  - Everything is progressive enhancement: only `transform`, `translate`, `scale`, `opacity` and custom properties are written (inside `requestAnimationFrame`, passive listeners), the static page is untouched without JS, and `prefers-reduced-motion: reduce` switches all of it off.
-- **EN / FR / AR** — Arabic switches the whole page to right-to-left typography, with logical CSS properties used throughout. The choice is remembered (`gather-lang`).
+## 2. Quick start (local development)
 
-## Editing
+Requirements: **Node.js 20 or newer** (developed and tested on Node 26.15) and npm. No global installs, no database server needed.
 
-- **Events** live in `index.html` inside `<ul id="list">`: each `<li class="ev" data-s="football|padel|running|cycling" data-cap="14" data-taken="11">`. Titles and descriptions are translation keys (`e1t`, `e1d`, …) in `assets/i18n.js`. Extra detail-sheet text for the five sample events lives under `e1x`…`e5x` (about), `eh1`…`eh5` (host) and `pl1`…`pl5` (place); the mapping is `STATIC_META` in `assets/app.js` (the order matches the five `<li>` elements in `index.html`). Chat seed lines are the `chatSeed*` / `chatAuto*` / `chatM1`…`chatM3` keys.
-- **Chat demo data**: every chat is keyed by the event's `data-eid` (`g1`…`g5` for sample games, the generated id for custom games) inside one `localStorage` entry, `gather-chats`. Delete that key (or clear site data) to reset conversations. There is no server — replies are simulated with a `setTimeout` in `assets/app.js`.
-- **Text & translations**: `data-i18n="key"` on any element, `data-i18n-attr="attribute:key"` for attributes (labels, placeholders, alt text). Add the same key to the `en`, `fr` and `ar` blocks in `assets/i18n.js`.
-- **Colours, fonts, radii, shadows**: the `:root` block at the top of `assets/styles.css`.
-- **Intro timing**: `SHOT_LEN` (four cuts), `MORPH_DUR`, `REVEAL_DUR` in `assets/app.js`. `gather.html` is a snapshot: after editing the source files, rebuild it (re-inline CSS, scripts, fonts and base64 photos).
-- **3D motion layer**: CSS lives in the `3D MOTION LAYER` block near the bottom of `assets/styles.css` (custom properties `--tx`/`--ty`/`--gx`/`--gy` for tilt + glare, `--hx`/`--hy`/`--hp`/`--hpf` for the hero, `--sp` for section parallax, `--hd` for the mobile parallax depth factor, `--amx`/`--amy`/`--syp` for the ambient glows, `--page-p` for the nav hairline, `--mgx`/`--mgy` for magnetic buttons, `--rvd` for reveal stagger). The matching JavaScript is the `3D MOTION LAYER` section in `assets/app.js`; the `.rv` / `.rv-card` reveal classes are added at boot only when motion is allowed. Hero scroll-out works through `--hp` (0 → 1 as the hero leaves) and `--hpf` (smoothed fade), and the `.hero.live` class gates every cursor/depth transform so the hero rests in its plain state until the intro hands off. `--sp` (-1 … 1 around the viewport centre) is written only on `.sports`, `.events`, `.how`, `.host-sec` and `.foot`; their headings, copy, grids, icons and decorative pseudo-elements read it in CSS, and `--hd` trims the travel to about 40% on small screens. On `prefers-reduced-motion: reduce`, no motion classes or custom properties are applied and the reduced-motion block removes every new `translate`/`transform`/animation explicitly.
-- **Fonts**: display = Big Shoulders (Arabic: Kufi), body = Figtree (Arabic: Naskh Sans) — all embedded in `assets/fonts.css`. Every piece of copy outside the two display faces uses the body face: there is no serif/italic accent face in use.
-- **Hero wordmark sizing**: `--fs` on `.word` uses the original `min(23vh, 14.8vw, 228px)` clamp (tuned for Big Shoulders) plus a width guard of `(100vw - 2 * var(--gut)) / 6.2` so the single-row GA—THER lockup always fits between the gutters; the phone layout (≤ 720px) uses the stacked GA / pill / THER design instead.
+```bash
+npm install
+npm run dev
+# GATHER running at http://localhost:3000
+```
 
-## Accessibility notes
+What happens by default:
 
-- Skip link, landmark elements, one `h1`, labelled sections, visible focus rings, `inert` background while the intro or dialog is open, focus trap + `Esc` in the login dialog, `aria-pressed` on toggles, `aria-expanded` on the accordion and menu, live regions for the results counter and host form.
-- The **join menu** behaves like a menu button (`aria-haspopup`, `aria-expanded`, `role="menu"` / `role="menuitem"`): opening moves focus to the first option, arrow keys (also flipped for RTL) / `Home` / `End` move through the choices, typing a number focuses that party size, `Esc` closes and returns focus to *Join*, and each option is a 44 px touch target. On RTL pages the menu aligns to the logical end of the button and flips its animation.
-- The **event sheet** is a labelled modal dialog (`role="dialog"`, `aria-modal="true"`): focus moves to the chat input (or the sheet itself for details), `Tab`/`Shift+Tab` cycle inside, `Esc` closes the sheet before anything else, the page behind is `inert`, and focus returns to the action button that opened it. Chat logs are `role="log"` with polite live announcements for the typing indicator; all message content is rendered as text. Language changes while the sheet is open re-render its labels in place.
-- Motion respects `prefers-reduced-motion: reduce`: the intro, reveals, hero scroll-out, pill float, parallax, tilt, glows and magnetic effects are switched off, leaving every element static, visible and fully usable. Touch screens skip hover-only effects (the hero scroll-out, scroll-linked planes and reveals still run) and get active-press feedback; small screens use reduced parallax travel; `@media print` keeps all revealed content visible on paper.
+- The site and the API are served from the same origin on port `3000` (change with `PORT`).
+- With no `DATABASE_URL`, the API uses **PGlite**, a real Postgres engine compiled to WebAssembly, stored in `.data/pglite/`. Migrations run automatically on first use, so you can register and publish games immediately.
+- With no `RESEND_API_KEY`, email requests run in **capture mode**: the request is stored in `email_requests` (status `captured`), the full notification is written to the in-process outbox and logged as `[gather:email] captured notification <id>`. **No real email leaves the machine.**
+- Emails listed in `MODERATOR_EMAILS` become moderators when they register. Everyone else can only be `member` or `host`.
 
-## Photo credits
+Useful commands:
 
-All photographs are from [Pexels](https://www.pexels.com) and used under the [Pexels License](https://www.pexels.com/license/) (free to use, attribution not required — listed here as a courtesy):
+```bash
+npm test              # 20 API tests (in-memory PGlite, mock Resend, no network)
+npm run db:migrate    # apply db/migrations/*.sql to DATABASE_URL (needs .env or env vars)
+npm run dev           # start server on PORT (default 3000)
+```
+
+To try the real Postgres driver or the Resend transport locally, copy `.env.example` to `.env` and fill in values; the dev server loads `.env` automatically.
+
+### Test with two accounts in two browser windows
+
+1. Open `http://localhost:3000` in a normal window and in a private window.
+2. Register account A (for example as **Host**), go to *Organize a game*, publish a game.
+3. Register account B (as **Member**): the game appears in *This week* for B too. Press **Join**, pick how many people are joining, and watch the places go down.
+4. As A, press **Edit** on the card to change the game, or open **Details -> Cancel game** (tap twice) to remove it. Window B updates on its next refresh (automatic every 20 seconds, or immediately when the tab regains focus, reloads, or comes back online).
+
+---
+
+## 3. Environment variables
+
+All variables are **server-side only**. Never copy any of them into `index.html` or `assets/*` and never prefix them for client bundlers.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `DATABASE_URL` | (none) | Postgres connection string. Use the **pooled** URL on serverless (for example Neon's `-pooler` host on port 6543, Vercel Marketplace Postgres pooled URL, or Supabase pooler). `POSTGRES_URL` and `POSTGRES_PRISMA_URL` are accepted as fallbacks. |
+| `PGSSL` | auto | Force TLS: `require` or `disable`. Auto-detection: TLS is used for any non-local host unless the URL says `sslmode=disable`, and always when `PGSSL=require`. |
+| `PGLITE_DATA_DIR` | `.data/pglite` | Local PGlite directory when no database URL is set. `memory://` gives a throw-away in-memory database. Ignored when a database URL is set. |
+| `RESEND_API_KEY` | (none) | Resend API key. When set (and `EMAIL_TRANSPORT` is not `capture`), notifications are sent through Resend. When missing: local dev/test captures them; a **deployed runtime** (Vercel or `NODE_ENV=production`) answers `503 email_not_configured`. |
+| `EMAIL_FROM` | `GATHER <onboarding@resend.dev>` | Sender shown on notification emails. For real mail, use an address on a domain verified in Resend. |
+| `NOTIFY_EMAILS` | `hamzachaieb30@gmail.com,addedahmed0@gmail.com` | Comma-separated cofounder inboxes that receive website email requests. Defined only in `api/_server/config.js`, never in client files. |
+| `MODERATOR_EMAILS` | (none) | Comma-separated emails that are promoted to the invite-only `moderator` role at registration. |
+| `EMAIL_TRANSPORT` | (none) | Set to `capture` to force capture mode even when `RESEND_API_KEY` is present (local dev and tests). |
+| `RESEND_API_BASE_URL` | `https://api.resend.com` | Override the Resend API base URL (tests and local mocks). |
+| `EMAIL_TIMEOUT_MS` | `8000` | Timeout for the provider request (clamped 1000-30000). After it the API answers `502 email_send_failed`. |
+| `SESSION_TTL_DAYS` | `30` | Session and cookie lifetime in days (clamped 1-365). |
+| `COOKIE_SECURE` | auto | `1`/`true` or `0`/`false` forces (or suppresses) the `Secure` attribute on the session cookie. In auto mode the cookie is `Secure` on HTTPS requests (including Vercel's `x-forwarded-proto: https`). |
+| `RATE_LIMIT_SCALE` | `1` | Multiplies the in-memory rate limits (0.1-100). Useful for tests; `20` was used in browser checks. |
+| `PORT` | `3000` | Local dev server port only. |
+| `NODE_ENV`, `VERCEL`, `VERCEL_ENV` | set by the platform | Used to recognise a deployed runtime (no PGlite fallback; no silent email capture). |
+
+Local `.env` loading: `scripts/dev-server.js` and `scripts/migrate.js` read `.env` from the project root. Already-exported environment variables take precedence.
+
+---
+
+## 4. Email notifications
+
+The public host form ("Get the guide", sent to the GATHER team) is handled entirely on the server:
+
+1. `POST /api/email-request` validates the body: `kind` (currently `host-guide`), a valid `email` (max 254 chars), optional `note` (max 500), `lang` (`en|fr|ar`), `page` (max 300).
+2. A row is written to `email_requests` with status `pending`, the requester email, the optional signed-in user id, and a JSON `details` object (`kind`, `lang`, `page`, `note`, `account: {id,name,email}` or `null`, `requestedAt`, `source: "website"`).
+3. Delivery depends on the environment:
+   - **Resend** (`RESEND_API_KEY` set, not capture): `POST {RESEND_API_BASE_URL}/emails` with `Authorization: Bearer <key>`, `from`, `to` (the cofounder inboxes), `reply_to` (the requester's email), `subject`, `text` and `html`. The HTML is fully escaped. The provider response id is stored. Provider rejection, timeout or network failure -> row marked `failed` and the API answers `502 email_send_failed` (with `reason: timeout|network` for network-level failures); the Resend key is never echoed.
+   - **Capture** (`EMAIL_TRANSPORT=capture`, or no key outside a deployed runtime): no network call. The message is pushed to `globalThis.__gatherEmailOutbox` and logged as `captured notification <id>`; the row is marked `captured`.
+   - **Unconfigured** (deployed runtime without a key): row is stored as `failed`; the API answers `503 email_not_configured`.
+4. The browser shows a clear success ("Thanks - your request is on its way..."), pending or failure message and always re-enables the button for another try.
+
+What the notification contains: request type, the requester's email address, language, page, time (UTC ISO), account name/email when signed in, and the optional note. `reply_to` is set to the requester so cofounders can reply directly.
+
+Deliverability notes (important for going live):
+
+- The default sender `GATHER <onboarding@resend.dev>` is only good for a quick test to your own Resend account address. To email `hamzachaieb30@gmail.com` and `addedahmed0@gmail.com`, verify a domain at <https://resend.com/domains> and set `EMAIL_FROM` to an address on that domain (for example `GATHER <hello@yourdomain>`).
+- Without `RESEND_API_KEY` in production, the form honestly reports that email requests are unavailable - it never pretends the message was sent.
+- The endpoint is public by design (visitors are not logged in). It is protected by validation, a 12-per-10-minutes-per-IP rate limit and the `kind` allow-list. For a high-traffic public launch, put a CAPTCHA or edge rate limit in front of it.
+
+---
+
+## 5. Database
+
+Schema in `db/migrations/001_init.sql`:
+
+| Table | Key points |
+| --- | --- |
+| `users` | UUID id, display name, original email, `email_normalized` (unique, lower-case), `password_hash` (`scrypt$N$r$p$salt$hash`), role `member|host|moderator`, timestamps. |
+| `sessions` | UUID id, user id (cascade delete), unique `token_hash` (SHA-256 of the raw token), `expires_at`, `created_at`. |
+| `events` | UUID id, owner id, `sport`, `sport_key` (slug for filter chips), `title`, `description`, `day` 0-6, `time_label`, `place`, `capacity` 2-200, `contact_name` (the "organizer" line shown on the card), timestamps. |
+| `event_participants` | Primary key `(event_id, user_id)`, `seats` 0-12, `status` `joined|waitlist`, timestamps. Waitlist rows use `seats = 0`. |
+| `email_requests` | Audit trail: kind, requester email, optional user id, `details` JSONB, `status` `pending|sent|captured|failed`, provider, provider id, error, timestamps. |
+
+Migrations:
+
+```bash
+# with DATABASE_URL in .env or the environment
+npm run db:migrate
+```
+
+- Applies `db/migrations/*.sql` in filename order, tracks completed files in `schema_migrations`, and wraps the run in a transaction with a Postgres advisory lock so two concurrent runs cannot double-apply.
+- Safe to re-run.
+- Locally with PGlite, no command is needed: the dev server and tests apply migrations automatically.
+- If the schema has not been applied to a Postgres database, `/api/health` still answers (it only runs `SELECT 1`), but auth and event routes return `500 internal_error` and log the underlying Postgres error. Run the migration before first use.
+
+---
+
+## 6. Deploying to Vercel
+
+The repository is already configured for Vercel (`vercel.json`):
+
+- `framework: null`, `installCommand: npm install` - static files are served as-is; no frontend build.
+- One Node Function: `api/index.js` (`maxDuration: 15`, `memory: 512`). `api/_server/*` files start with `_`, so Vercel does not turn them into separate endpoints; they are bundled as dependencies. `api/index.js` requires `app.js`, which reads the env at request time.
+- Rewrites send `/api` and `/api/:path*` to `/api/index`.
+- Headers:
+  - `/api/*`: `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`.
+  - everything else: `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: SAMEORIGIN`, and a strict CSP:
+    `default-src 'self'; img-src 'self' data: https://images.pexels.com https://videos.pexels.com; media-src 'self' https://videos.pexels.com; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self'`.
+    `style-src` allows inline styles because the page sets CSS custom properties for motion and a few generated style attributes; scripts are external files only.
+- `.vercelignore` keeps `tests/`, `db/`, `scripts/`, `node_modules/`, `.data/`, `.env*`, `*.rar`, `gather.html`, `BRIEF.md` and `design-system-output.txt` out of the upload.
+
+### Step by step
+
+1. **Create a Postgres database.** Any of these works: Neon, Vercel Marketplace Postgres (Neon/Supabase and similar), Supabase, or any Postgres 13+. Copy the **pooled** connection string (serverless functions open short-lived connections; the driver pool is capped at 3).
+2. **Apply the schema.** From your machine with the production `DATABASE_URL` set (locally in `.env` or inline):
+
+   ```bash
+   npm install
+   npm run db:migrate
+   ```
+
+   Or paste `db/migrations/001_init.sql` into the provider's SQL editor. The SQL is idempotent (`CREATE TABLE IF NOT EXISTS`).
+3. **Push the project to a Git provider and import it in Vercel** (or run `vercel` from the Vercel CLI with the project root as the directory). Keep the default root directory. Do not set a framework preset or build command.
+4. **Add environment variables** in Vercel -> Project -> Settings -> Environment Variables (Production, and Preview if you use previews):
+
+   | Name | Value |
+   | --- | --- |
+   | `DATABASE_URL` | pooled Postgres connection string |
+   | `RESEND_API_KEY` | Resend API key (secret) |
+   | `EMAIL_FROM` | verified sender, e.g. `GATHER <hello@yourdomain>` |
+   | `NOTIFY_EMAILS` | optional; defaults to the two cofounder Gmail inboxes |
+   | `MODERATOR_EMAILS` | optional; comma-separated emails for moderators |
+   | `SESSION_TTL_DAYS` | optional; default 30 |
+   | `PGSSL`, `COOKIE_SECURE`, `RATE_LIMIT_SCALE` | optional; leave unset for automatic behaviour |
+
+   Do not add `EMAIL_TRANSPORT=capture` in production unless you deliberately want to suppress real email. Do not add `PGLITE_DATA_DIR`; without a database URL the deployed API answers `503 db_not_configured` on purpose.
+5. **Redeploy** after adding variables (Vercel only exposes new env vars to new deployments).
+6. **Smoke-test the deployment:**
+   - `GET https://<your-app>/api/health` -> `{"ok":true,"database":"postgres","email":"configured"}` (with all variables set). `email` is `not_configured` when `RESEND_API_KEY` is missing; `database` is `postgres` when `DATABASE_URL` is in use.
+   - `GET https://<your-app>/api/events` -> `{"events":[],"stats":{"games":0,"players":0}}` on a fresh database.
+   - Register an account in the browser, publish a game, check it appears in an incognito window, join it, edit it, cancel it.
+   - Submitting the host form and confirming the message arrives in both inboxes and the `email_requests` row is `sent`.
+
+Notes:
+
+- Rate limiting is in-memory per serverless instance (`register` 20/h, `login` 30/15 min, `email-request` 12/10 min, `create-event` 40/h per user, multiplied by `RATE_LIMIT_SCALE`). It slows casual abuse but is **not** a global/distributed limiter; use Vercel Firewall / Upstash or similar if you need hard guarantees.
+- Cold starts create a new `pg` pool per instance (max 3 connections). Always use a pooled connection string on serverless Postgres.
+- Sessions are stored in Postgres, so logins survive deployments and work across instances.
+
+---
+
+## 7. API reference
+
+Base: same origin, under `/api`. Bodies and responses are JSON (`Content-Type: application/json`, body limit 64 KB). Every API response sends `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`.
+
+Errors always use the shape:
+
+```json
+{ "error": { "code": "validation", "message": "Please check the highlighted fields.", "fields": { "email": "invalid" } } }
+```
+
+`sessions` cookie: `gather_session` - `HttpOnly`, `SameSite=Lax`, `Path=/`, `Max-Age=<SESSION_TTL_DAYS>`, `Secure` on HTTPS (or forced with `COOKIE_SECURE`). The raw token is random (256 bits); only its SHA-256 digest is stored. Each login/signup creates a new session; logout deletes it server-side and clears the cookie.
+
+State-changing requests (`POST`, `PATCH`, `DELETE`) must:
+
+- use `Content-Type: application/json` (else `415 unsupported_media_type`),
+- pass the same-origin check: if an `Origin` header is present its host must equal the serving host (`Host` / `x-forwarded-host`), and `Sec-Fetch-Site` must be `same-origin`, `same-site` or `none` (else `403 bad_origin`).
+
+| Method & path | Auth | Body / notes | Success | Main errors |
+| --- | --- | --- | --- | --- |
+| `GET /api/health` | none | - | `200 {ok:true, database:"postgres"|"pglite-local", email:"configured"|"capture"|"not_configured"}` | `503 db_not_configured` |
+| `POST /api/auth/register` | none | `{name (2-60), email, password (8-200), role?: "member"|"host"}`. `role` defaults to `member`. `moderator` is rejected. An email in `MODERATOR_EMAILS` becomes moderator automatically. | `201 {user:{id,name,email,role,createdAt}}` + session cookie | `400 validation` (`fields`), `409 email_taken`, `429 rate_limited`, `403 bad_origin`, `415` |
+| `POST /api/auth/login` | none | `{email, password}` (email is case-insensitive) | `200 {user}` + session cookie | `400 validation`, `401 invalid_credentials`, `429 rate_limited` |
+| `POST /api/auth/logout` | optional | `{}` | `200 {ok:true}` + cookie cleared; session row deleted | `403`, `415` |
+| `GET /api/auth/me` | optional | - | `200 {user}` or `{user:null}` | - |
+| `GET /api/events` | optional | viewer-aware | `200 {events:[...], stats:{games, players}}`. `players` is the number of registered accounts; `games` is the number of published games. | `503` |
+| `GET /api/events/:id` | optional | id must be a UUID | `200 {event}` | `404 event_not_found` |
+| `POST /api/events` | required | `{sport (2-40), title (2-80), desc? (<=140), day (0-6), time (1-16), place (2-60), org (2-40), cap (2-200)}` | `201 {event}` | `401 auth_required`, `400 validation`, `409 limit_reached` (max 12 games per account), `429` |
+| `PATCH /api/events/:id` | owner | Any subset of the create fields; merged with the stored row, then re-validated. | `200 {event}` | `401`, `403 not_owner`, `404 event_not_found`, `400 validation` |
+| `DELETE /api/events/:id` | owner | - | `200 {ok:true, id}` | `401`, `403 not_owner`, `404 event_not_found` |
+| `POST /api/events/:id/join` | required | `{seats: 1-12}` to join with friends, or `{waitlist:true}` to join the waitlist. Joining is refused for an owner on their own card in the UI (the API does not block it; games booked by everyone count towards the same capacity). | `200 {event}` | `401`, `404`, `409 not_enough_spots {available}`, `409 already_joined`, `409 already_waitlisted`, `400 validation` |
+| `DELETE /api/events/:id/join` | required | Releases all seats or leaves the waitlist. | `200 {event}` | `401`, `404 event_not_found` |
+| `POST /api/email-request` | optional | `{kind?: "host-guide", email, note? (<=500), lang?: "en"|"fr"|"ar", page? (<=300)}` | `200 {ok:true}` | `400 validation`, `429 rate_limited`, `503 email_not_configured`, `502 email_send_failed {reason}` |
+
+Event object (as returned by the API and consumed by the frontend):
+
+```json
+{
+  "id": "uuid", "sport": "Tennis", "sportKey": "tennis",
+  "title": "Sunday doubles - finals night", "desc": "Bring a racket; balls provided.",
+  "day": 6, "time": "17:30", "place": "Municipal courts, Msaken", "org": "Salma B",
+  "cap": 6, "taken": 2, "waitlistCount": 0,
+  "isMine": false, "mine": { "joinedSeats": 0, "waitlisted": false },
+  "createdAt": "ISO", "updatedAt": "ISO"
+}
+```
+
+- `taken` = sum of `seats` for `joined` rows; `waitlistCount` = number of waitlist rows.
+- `isMine` is true only for the owner of the game; `mine` describes the signed-in viewer's booking (`joinedSeats` or `waitlisted`).
+- Events are ordered by `day` then creation time. `day` is `0` = Monday ... `6` = Sunday (the card labels come from the dictionary).
+- Join, waitlist and leave run in a transaction that locks the event row (`SELECT ... FOR UPDATE`), so concurrent requests cannot overbook a game.
+- Other error codes you may see: `404 not_found` (unknown route), `405 method_not_allowed` (+ `Allow` header), `413 payload_too_large`, `400 invalid_json`, `503 db_not_configured`, `500 internal_error` (details only in server logs).
+- `OPTIONS` on a known route answers `204` with `Allow`.
+
+---
+
+## 8. Accounts, roles and security notes
+
+- **Registration** creates a `member` or `host` account. The "Moderator" role is disabled in the *Create account* tab of the dialog (it stays available in *Log in* for invited moderators), and the API rejects `role: "moderator"` from clients. Only emails in `MODERATOR_EMAILS` are promoted at registration time.
+- **Passwords** are hashed with scrypt (`N=16384, r=8, p=1, keylen=64`, 16-byte random salt, `maxmem=64 MB`) and compared in constant time. Unknown emails still run a dummy scrypt verification so timing does not reveal whether an account exists. Passwords are never stored or logged in clear text, and `publicUser()` only returns `id`, `name`, `email`, `role`, `createdAt`.
+- **Ownership:** only the account that created a game can edit or cancel it (`not_owner` otherwise). Each account can have at most 12 games.
+- **No account or game data is kept in browser storage.** The only `localStorage` entries are `gather-lang` (language choice) and `gather-chats` (the clearly labelled demo chats). The session lives in the HttpOnly cookie and cannot be read by page scripts.
+- **Demo chats are browser-local:** group and host chats are a UI demonstration. Their seeds, replies, and messages live only in this browser; the sheet labels them "Demo chat - messages stay in this browser." They are keyed by the game's database UUID and are pruned whenever their game is no longer on the board. Chat text is always inserted as plain text (`textContent`), never as HTML.
+- **Frontend safety:** the CSP forbids inline and third-party scripts; there is no inline `<script>` in `index.html` (`assets/boot.js` is external and inlined as an external-style block in `gather.html`). All user-entered text (names, game fields, chat, notifications) is escaped or inserted with `textContent` before display.
+- **Email HTML** is escaped; subjects and plain-text bodies include the requester address only after validation. Resend keys and database URLs are read only on the server (`api/_server/config.js`) and never included in responses; error messages shown to users are generic.
+- **Secrets:** copy `.env.example` to `.env` locally (`.env` is git- and Vercel-ignored). Set production secrets only in the Vercel dashboard. `.env.example` contains no real credentials.
+- **Rate limits** (per process/instance, in-memory): register 20/h per IP, login 30/15 min per IP, email request 12/10 min per IP, create game 40/h per user. Exceeding one returns `429 rate_limited` with `retryAfter` seconds.
+- **Moderators** currently get the role and the moderator-specific copy in the account dialog; no extra moderation endpoints are exposed yet.
+
+---
+
+## 9. Frontend behaviour (what changed in Round 8)
+
+- **Schedule comes from the server.** `GET /api/events` fills `#list`; there are no hard-coded games. Distinct states are shown in `#evState`: loading spinner, error with **Try again** (`#evRetry`), empty board ("No games on the board yet" + *Host the first game*), and empty filter ("No Running games yet" + *Show all sports*). Counters (`#evCount`, `#statGames`, `#statPlayers`) are live.
+- **Auto-refresh:** the board refreshes silently every 20 seconds while the tab is visible, and immediately on `focus`, `visibilitychange` and `online`. Updated cards pulse briefly; removed games disappear; an open sheet re-renders or closes if its game is gone. Your own in-flight action is never overwritten mid-request.
+- **Accounts dialog (`#loginModal`):** "Log in" / "Create account" tabs, role choice (Member / Host; Moderator disabled), inline field validation, a banner for wrong credentials / duplicate email / offline / rate limit, and a personalised "You're in, <first name>" done view with a link to *This week*. After sign-in the header button becomes the user's avatar chip (initials + first name); pressing it opens the account dialog with a friendly summary, the role hint and a Log out button. Footer links open the dialog on the right role/mode (Host log in, Log in, Create account, Moderator log in).
+- **Event cards:** title, description, organizer/place line, day badge, time, places bar, party-size **Join** menu ("Just me - 1 place" up to places left, max 12 shown), "You're in" / "On the waitlist" toggle behaviour, joined-seat pill ("You're in - N"), owner badge ("YOUR GAME"), **Edit** chip for owners, and the Details / Chat with host / Join event chat / Open event chat action links. Signed-out visitors who press Join are sent to the login dialog with an explanation.
+- **Event sheet (`#evSheet`):** facts (Host, Where, Places, Your place), About this event, and a "Demo chat" note in chat modes. Owners additionally see a "You host this game" block with **Edit** and **Cancel game**; Cancel needs a second confirming tap within 4 seconds ("Tap again to cancel") and shows an inline error if the request fails. After a successful cancel the sheet closes, the card disappears, a bottom-centre toast (`#evFlash`) announces "Game cancelled. It has been removed from the board for everyone.", and the board refreshes. The sheet is a focus-trapped dialog with `Esc` to close; chat logs are `role="log"` live regions; language switches re-render it in place.
+- **Organizer builder (`#evForm`):** publish a game in any sport (datalist suggestions plus custom names create extra filter chips), with client-side validation that mirrors the server. While signed out, a lock note explains you need an account and a submit attempt shows a banner with an inline **Log in** action (which opens the dialog on the Host role without losing your draft). When signed in as an owner, pressing **Edit** on a card fills the builder, switches the button to **Save changes**, reveals **Cancel edit**, scrolls to the builder and focuses the title. Saving updates the card and shows "Your Tennis game was updated. See it in This week" with a link back; failures (e.g. `limit_reached`, `not_owner`, `event_not_found`, network) show clear translated messages in `#orgMsg` and keep your input.
+- **Host form (`#form`):** asks only for an email, posts to `/api/email-request`, and shows Sending / success / error states in `#thanks` (class `thanks is-pending` / `thanks` / `thanks err`). Errors are translated per cause: missing server config, provider failure, rate limit, offline. The button is always re-enabled after a failure.
+- **Languages:** EN / FR / AR with `dir="rtl"` for Arabic. Round 8 strings (auth dialog, sheet owner tools, cancel toast, builder edit mode, errors) exist in all three dictionaries. User-generated content (game title, description, about text, chat bubbles) uses `dir="auto"` so Latin titles stay readable inside RTL layouts.
+- **Motion and accessibility:** unchanged Round 6/7 behaviour - intro film with Skip button, `prefers-reduced-motion` disables intro, reveals, parallax, tilt and animations (including the toast), touch devices skip hover-only effects, `inert` background behind dialogs, focus return, 44 px touch targets, visible focus rings, `@media print` keeps content visible.
+- **Small extras:** footer link "Create account" (`data-open-mode="signup"`), Round 8 CSS lives in its own block in `assets/styles.css` before the responsive section; `.field .err` is the field-error rule (a bare `.err` rule is reserved for the host-form error state and toast).
+
+Text and structure editing: `data-i18n="key"` / `data-i18n-attr="attr:key"` with matching entries in the `en`, `fr`, `ar` blocks of `assets/i18n.js`; colours, radii, shadows and fonts in the `:root` block of `assets/styles.css`; intro timing in `SHOT_LEN`, `MORPH_DUR`, `REVEAL_DUR` in `assets/app.js`. Display = Big Shoulders (Arabic: Kufi), body = Figtree (Arabic: Naskh Sans), all embedded in `assets/fonts.css`. Icons are inline SVG symbols in `index.html`.
+
+### Static / offline preview
+
+- Opening `index.html` or `gather.html` straight from disk (or any static host without the API) shows the site with an explicit error state: "The schedule did not load" + **Try again** in the weekly games area, and account actions report "We cannot reach the server. Check your connection and try again." Nothing pretends to work.
+- `gather.html` is a self-contained snapshot for sharing the design offline (CSS, fonts, scripts and photos inlined). It is rebuilt from `index.html` + `assets/` after source changes; it is not the deployable app (Vercel ignores it).
+
+---
+
+## 10. What has been verified - and what has not
+
+### Automated tests: 20 / 20 passing
+
+`npm test` (or `node --test tests/api.test.js`) uses an in-memory PGlite database, a local mock Resend HTTP server, and `NODE_ENV=production` for the unconfigured-email case. No network or external credentials are required. Covered:
+
+- health check and email/database mode reporting;
+- a fresh database starts with zero sample games;
+- registration validation, scrypt hash storage, HttpOnly session cookie, duplicate emails regardless of case, self-serve moderator rejection;
+- login failures/success, second account seeing the first account's shared data;
+- login required for creating games, field validation, owner-only update/delete, shared listing;
+- join with seats, waitlist, leave, seat safety (including concurrent joins), per-owner limit of 12 games;
+- cross-site and non-JSON state-changing requests refused;
+- email request in capture mode (both cofounders addressed, requester address in subject/text/HTML, stored row), signed-in request recording the account and escaping HTML, Resend transport (mock provider: URL, Bearer key, from/to/reply_to, provider rejection -> 502 without leaking the key), deployed runtime without key -> 503;
+- logout destroys the session server-side; moderator role only via `MODERATOR_EMAILS`; unknown routes -> 404 JSON and wrong methods -> 405 JSON.
+
+### Browser checks performed locally (headless Chrome against `npm run dev`, PGlite, capture email)
+
+These were exercised end-to-end on the running app and looked right in screenshots as well:
+
+- Fresh account sees 0 cards, stats 0/0, empty-state copy; only `gather-lang` in `localStorage`; session cookie is HttpOnly (`document.cookie` is empty).
+- Sign-up dialog validation, Host sign-up "Salma Ben Ali", done view and header chip; organizer builder validation; publishing "Sunday doubles at the club" (Tennis, cap 6); owner-only badge, Edit chip and Edit/Cancel in the sheet.
+- Edit mode: cancel edit restores "Publish game" without changing the card; saving "Sunday doubles - finals night" updates the board and shows the success message with a link.
+- Logout hides owner tools and returns the card to the visitor view; wrong password shows the inline error; a duplicate email (different letter case) is rejected with a field error and a single banner.
+- Second account ("Amine Trabelsi"): sees Salma's game as a normal member card (no owner tools in card or sheet); Join menu lists 1-6 places; joining 2 seats shows "You're in - 2", 4 of 6 places left, the joined pill, the group-chat action and the stats update; leaving releases all seats ("You left the game..."); rejoining 6 fills the game ("Full, 6 playing").
+- Third account ("Karim Ben Youssef") on the full game: button becomes "Join waitlist", one click puts him "On the waitlist"; the sheet shows "1 on the waitlist"; clicking again leaves the waitlist.
+- Owner cancel flow: first tap only arms "Tap again to cancel" (nothing deleted, focus and card intact); the second tap closes the sheet, removes the card, shows the "Game cancelled. It has been removed from the board for everyone." toast, and updates stats to 0 games. Another signed-in account after reload sees the empty state (3 players, 0 games) and no leftover browser data.
+- Live sync without reload: the 20-second poll picked up an owner's title edit after 17.0 s; a remote cancellation removed the card and closed the open sheet after 15.2 s. Demo chat in the event sheet worked (seeded welcome, sent message, auto-reply) and its `gather-chats` entry was pruned once the game was removed; the sheet was labelled "Demo chat - messages stay in this browser."
+- Host email form: capture mode returned the success message and recorded the request; against an unreachable provider URL (`EMAIL_TIMEOUT_MS=1500`, fake key) the form showed "We could not send your request right now. Please try again in a moment." (the API answered 502 `email_send_failed`) and the button was re-enabled for a retry, which failed the same clear way.
+- Static single-file `gather.html` opened via `file://`: error state + Try again, the retry fails again cleanly, and attempting to register offline shows "We cannot reach the server. Check your connection and try again." with the form re-enabled.
+- Arabic RTL at 1440 px with three cards: `dir=rtl`, zero horizontal overflow, Arabic labels, Latin game titles readable via `dir=auto`, owner badge and Edit chip in Arabic.
+- Mobile 390 x 844: anonymous board, join menu (fits the viewport, zero horizontal overflow), member details sheet and owner sheet (all inside the viewport, 44 px buttons, zero horizontal overflow), create-account dialog (scrollable, all fields reachable).
+- Reduced motion emulation: `prefers-reduced-motion: reduce` matched; cards visible with `animation: none`, `transition: 0s`, no transform, no canvas, intro skipped instantly.
+- Repository scans: `index.html`, `assets/*`, and `gather.html` contain none of the cofounder addresses, env variable names, cookie names, DB URLs or API-key patterns; no token- or connection-string-like values exist anywhere in the project.
+
+### Not verified in this environment (needs real accounts/credentials)
+
+- **Real Resend delivery** to `hamzachaieb30@gmail.com` and `addedahmed0@gmail.com` - no Resend key was available. Delivery was verified against a local mock Resend server and the failure path against an unreachable endpoint; the capture path stored the request.
+- **Real Postgres** (Neon / Vercel Marketplace / Supabase) connection, TLS negotiation, pooling and `npm run db:migrate` against a hosted database - no database URL was available. All SQL ran against PGlite (Postgres-compatible) and the `pg` driver path was only code-reviewed.
+- **Actual Vercel deployment** - no Vercel account/CLI or deployment was used, so `vercel.json` rewrites, static/API routing, function bundling of `api/_server` and header application were not observed live.
+- **Email deliverability** from the default `onboarding@resend.dev` sender to third-party inboxes (Resend requires a verified domain for that; see section 4).
+- **Distributed rate limiting** - the limiter is per process; multi-instance behaviour on Vercel was not tested.
+
+---
+
+## 11. Photo credits
+
+All photographs are from [Pexels](https://www.pexels.com) and used under the [Pexels License](https://www.pexels.com/license/) (free to use, attribution not required - listed here as a courtesy):
 
 | File | Pexels photo ID |
 | --- | --- |
@@ -76,5 +359,3 @@ All photographs are from [Pexels](https://www.pexels.com) and used under the [Pe
 | `sport-padel.jpg` | 38223408 |
 | `sport-running.jpg` | 18408902 |
 | `sport-cycling.jpg` | 5807627 |
-
-Icons are hand-drawn inline SVG in `index.html`.

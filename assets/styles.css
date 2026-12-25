@@ -495,7 +495,7 @@ p.lead,.sec-head>p{font:400 clamp(18px,1.65vw,25px)/1.4 var(--f-body);color:var(
 .input .eye:hover{background:rgba(17,20,14,.07);color:var(--ink)}
 .input .eye svg{width:18px;height:18px}
 .field.invalid .input{box-shadow:inset 0 0 0 2px #c0392b;background:#fff8f6}
-.err{display:none;font-size:.76rem;font-weight:600;color:#b3261e;line-height:1.35}
+.field .err{display:none;font-size:.76rem;font-weight:600;color:#b3261e;line-height:1.35}
 .field.invalid .err{display:block}
 .login-hint{display:flex;gap:10px;align-items:flex-start;padding:11px 14px;border-radius:14px;background:var(--role-soft);color:var(--ink-2);font-size:.83rem;line-height:1.45;transition:background .3s}
 .login-hint svg{width:17px;height:17px;flex:none;margin-top:2px;color:var(--role)}
@@ -575,6 +575,78 @@ p.lead,.sec-head>p{font:400 clamp(18px,1.65vw,25px)/1.4 var(--f-body);color:var(
 [lang=ar] .btn-login #loginBtnText{max-width:none}
 /* the wordmark always reads GATHER left-to-right, even on RTL pages */
 .mark,.intro-brand,.login-brand{direction:ltr;unicode-bidi:isolate}
+
+/* ============ ROUND 8 — live accounts, shared games, email requests ============ */
+/* events: loading / empty / error states */
+.ev-state{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:8px;min-height:132px;padding:clamp(26px,3.2vw,44px);border-radius:calc(var(--r-card)*.82);background:rgba(255,255,255,.68);box-shadow:inset 0 0 0 1px rgba(17,20,14,.08);color:var(--ink-2)}
+.ev-state[hidden]{display:none}
+.ev-state b{font:800 clamp(24px,2.6vw,34px)/1 var(--f-display);text-transform:uppercase;letter-spacing:.012em;color:var(--ink)}
+[lang=ar] .ev-state b{font-size:clamp(22px,2.4vw,30px);line-height:1.3;letter-spacing:0}
+.ev-state p{font-size:.94rem;line-height:1.55;max-width:52ch;color:var(--ink-2)}
+.ev-state .btn{margin-top:8px;min-height:46px;padding:0 22px}
+.ev-state.is-loading{flex-direction:row;align-items:center;flex-wrap:wrap;gap:14px}
+.ev-state.is-loading p{font-weight:600;color:var(--ink-2)}
+.ev-state-ico{width:46px;height:46px;border-radius:14px;display:grid;place-items:center;background:var(--blue-soft);color:var(--blue-deep);flex:none}
+.ev-state-ico svg{width:22px;height:22px}
+.ev-spin{width:26px;height:26px;border-radius:50%;border:3px solid rgba(36,71,232,.18);border-top-color:var(--blue);animation:evSpin .8s linear infinite;flex:none}
+@keyframes evSpin{to{transform:rotate(360deg)}}
+.ev-count:empty{display:none}
+/* one-line toast for actions whose card leaves the board (e.g. cancelling an owned game) */
+.ev-flash{position:fixed;z-index:60;left:50%;bottom:clamp(16px,3vw,30px);transform:translateX(-50%);max-width:min(92vw,36rem);margin:0;padding:13px 22px;border-radius:22px;background:var(--ink);color:var(--paper);font-size:.9rem;font-weight:600;line-height:1.45;text-align:center;box-shadow:0 26px 48px -20px rgba(17,20,14,.65),inset 0 0 0 1px rgba(255,255,255,.08);pointer-events:none;animation:evToastIn .32s var(--ease) both}
+.ev-flash[hidden]{display:none}
+.ev-flash.err{background:#9c2f17;color:#fff}
+@keyframes evToastIn{from{opacity:0;transform:translate(-50%,14px) scale(.97)}to{opacity:1;transform:translate(-50%,0) scale(1)}}
+@media print{.ev-flash{display:none!important}}
+/* event card: owner badge, inline feedback, edit action, pending state */
+.ev-own{display:inline-block;margin-top:5px;padding:.28em .62em;border-radius:var(--r-pill);background:var(--olive-soft);color:var(--olive);font-size:.6rem;font-weight:800;letter-spacing:.12em;text-transform:uppercase;white-space:nowrap}
+[lang=ar] .ev-own{letter-spacing:0;font-size:.7rem}
+.ev-msg{display:block;margin-top:6px;font-size:.78rem;font-weight:700;line-height:1.4;color:var(--olive)}
+.ev-msg:empty{display:none}
+.ev-msg.is-err{color:#a83a22}
+.ev.is-busy{opacity:.8}
+.ev.is-busy .join{background:var(--ink-2);color:var(--paper)}
+.ev-act-edit{color:var(--olive);background:rgba(85,99,58,.09);box-shadow:inset 0 0 0 1px rgba(85,99,58,.22)}
+.ev-act-edit:hover{background:var(--olive);color:#fff}
+.ev.is-own{box-shadow:inset 0 0 0 1.5px rgba(85,99,58,.26),0 20px 40px -34px rgba(17,20,14,.45)}
+/* host request + builder feedback */
+.thanks{transition:color .2s}
+.thanks.is-pending{color:rgba(255,255,255,.82)}
+.signup button[disabled]{opacity:.72;cursor:progress}
+.org-msg.is-pending{color:var(--ink-3)}
+.org-link{font:inherit;font-weight:700;color:var(--blue-deep);text-decoration:underline;text-underline-offset:3px;background:none;border:0;padding:0;cursor:pointer}
+.org-link:hover{color:var(--ink)}
+.org-auth{grid-column:1/-1;display:flex;align-items:center;gap:8px;margin-top:2px;padding:10px 14px;border-radius:14px;background:rgba(36,71,232,.07);box-shadow:inset 0 0 0 1px rgba(36,71,232,.16);color:var(--ink-2);font-size:.82rem;font-weight:600;line-height:1.45}
+.org-auth[hidden]{display:none}
+.org-auth svg{width:16px;height:16px;flex:none;color:var(--blue-deep)}
+.org-form.is-editing .org-actions .btn-solid{background:var(--blue)}
+.org-form.is-editing .org-actions .btn-solid:hover{background:var(--blue-deep)}
+/* account dialog: login / sign-up switch, error banner, sign-up-only fields */
+.auth-tabs{display:inline-flex;gap:4px;padding:4px;margin-top:18px;border-radius:var(--r-pill);background:rgba(17,20,14,.06);box-shadow:inset 0 0 0 1px var(--line)}
+.auth-tab{min-height:38px;padding:0 16px;border-radius:var(--r-pill);font:inherit;font-weight:700;font-size:.84rem;color:var(--ink-2);transition:background .25s,color .25s,box-shadow .25s}
+.auth-tab:hover{color:var(--ink)}
+.auth-tab[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 8px 16px -10px rgba(17,20,14,.45),inset 0 0 0 1px var(--line)}
+.auth-tabs + .roles{margin-top:12px}
+.login[data-authmode=login] .field-name{display:none}
+.login[data-authmode=signup] .role[data-role=moderator]{opacity:.42;cursor:not-allowed;box-shadow:inset 0 0 0 1.5px var(--line)}
+.login[data-authmode=signup] .role[data-role=moderator]:hover{transform:none;background:rgba(255,255,255,.62)}
+.login[data-authmode=signup] .role[data-role=moderator] .role-ico{background:rgba(17,20,14,.06);color:var(--ink-2)}
+.login-err{display:flex;gap:9px;align-items:flex-start;padding:11px 14px;border-radius:14px;background:#fdece7;color:#9c2f17;font-size:.84rem;font-weight:600;line-height:1.45;box-shadow:inset 0 0 0 1px rgba(156,47,23,.22)}
+.login-err[hidden]{display:none}
+.login-err::before{content:"!";flex:none;width:19px;height:19px;margin-top:1px;border-radius:50%;display:grid;place-items:center;background:#b8432a;color:#fff;font-size:.72rem;font-weight:800}
+.login.done .auth-tabs{display:none}
+.login-submit[disabled]{opacity:.72;cursor:progress}
+.btn[disabled],.join[disabled]{opacity:.72;cursor:progress}
+/* event sheet: owner tools + inline error + waitlist note */
+.evsheet-owner{display:flex;flex-direction:column;gap:10px;margin-top:18px;padding:14px;border-radius:18px;background:rgba(228,234,216,.62);box-shadow:inset 0 0 0 1px rgba(85,99,58,.24)}
+.evsheet-owner-k{font-size:.68rem;font-weight:800;letter-spacing:.13em;text-transform:uppercase;color:var(--olive)}
+[lang=ar] .evsheet-owner-k{letter-spacing:0;font-size:.78rem}
+.evsheet-owner-actions{display:flex;flex-wrap:wrap;gap:8px}
+.evsheet-owner-actions .btn{flex:1 1 150px;min-height:44px}
+.btn-danger-line{background:transparent;color:#a3311b;box-shadow:inset 0 0 0 1.5px rgba(163,49,27,.38)}
+.btn-danger-line:hover{background:#a3311b;color:#fff;box-shadow:0 14px 22px -14px rgba(163,49,27,.8)}
+.btn-danger-line[disabled]{opacity:.6}
+.sheet-err{margin-top:14px;padding:11px 14px;border-radius:14px;background:#fdece7;color:#9c2f17;font-size:.85rem;font-weight:600;line-height:1.45;box-shadow:inset 0 0 0 1px rgba(156,47,23,.22)}
+.evwait{margin-top:10px;display:inline-flex;align-items:center;padding:.35em .8em;border-radius:var(--r-pill);background:rgba(245,201,107,.3);color:#7a5410;font-size:.78rem;font-weight:700}
 
 /* ============ RESPONSIVE ============ */
 @media (max-width:1340px){
